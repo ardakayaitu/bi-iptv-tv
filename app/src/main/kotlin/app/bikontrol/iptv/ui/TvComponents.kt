@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,11 +29,14 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -48,36 +53,48 @@ fun TvFocusableSurface(
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    var longPressHandled by remember { mutableStateOf(false) }
+    var longPressFired by remember { mutableStateOf(false) }
+    var holdJob by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
     val scale by animateFloatAsState(if (focused) scaleOnFocus else 1f, label = "tvScale")
     val interaction = remember { MutableInteractionSource() }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            holdJob?.cancel()
+            holdJob = null
+        }
+    }
+
     val keyModifier = if (onLongClick != null) {
-        Modifier.onKeyEvent { ev ->
+        Modifier.onPreviewKeyEvent { ev ->
             val code = ev.nativeKeyEvent.keyCode
             val isOk = code == KeyEvent.KEYCODE_DPAD_CENTER ||
                 code == KeyEvent.KEYCODE_ENTER ||
                 code == KeyEvent.KEYCODE_NUMPAD_ENTER
-            if (!isOk) return@onKeyEvent false
+            if (!isOk) return@onPreviewKeyEvent false
             when (ev.nativeKeyEvent.action) {
                 KeyEvent.ACTION_DOWN -> {
-                    if (ev.nativeKeyEvent.isLongPress || ev.nativeKeyEvent.repeatCount >= 4) {
-                        if (!longPressHandled) {
-                            longPressHandled = true
+                    if (ev.nativeKeyEvent.repeatCount == 0) {
+                        holdJob?.cancel()
+                        longPressFired = false
+                        holdJob = scope.launch {
+                            delay(500L)
+                            longPressFired = true
                             onLongClick()
                         }
-                        true
-                    } else {
-                        false
                     }
+                    true
                 }
                 KeyEvent.ACTION_UP -> {
-                    if (longPressHandled) {
-                        longPressHandled = false
-                        true
+                    holdJob?.cancel()
+                    holdJob = null
+                    if (longPressFired) {
+                        longPressFired = false
                     } else {
-                        false
+                        onClick()
                     }
+                    true
                 }
                 else -> false
             }
@@ -98,13 +115,20 @@ fun TvFocusableSurface(
                 ),
                 shape = shape,
             )
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (!it.isFocused) {
+                    holdJob?.cancel()
+                    holdJob = null
+                    longPressFired = false
+                }
+            }
             .then(keyModifier)
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
                 onClick = {
-                    if (!longPressHandled) onClick()
+                    if (!longPressFired) onClick()
                 },
                 onLongClick = onLongClick,
             ),
