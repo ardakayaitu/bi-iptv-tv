@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +51,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -116,6 +120,9 @@ fun TvPlayerScreen(
     val scope = rememberCoroutineScope()
 
     var showOsd by remember { mutableStateOf(true) }
+    var osdInteractionTick by remember { mutableIntStateOf(0) }
+    val rootFocusRequester = remember { FocusRequester() }
+    val playPauseFocusRequester = remember { FocusRequester() }
     var drawer by remember { mutableStateOf(PlayerDrawer.NONE) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -307,10 +314,20 @@ fun TvPlayerScreen(
     }
 
     // Auto-hide OSD after 6s when playing and no drawer open
-    LaunchedEffect(showOsd, drawer, isPlaying) {
+    LaunchedEffect(showOsd, drawer, isPlaying, osdInteractionTick) {
         if (showOsd && drawer == PlayerDrawer.NONE && isPlaying) {
             delay(6000L)
             showOsd = false
+        }
+    }
+
+    // Keep Compose focus alive when OSD hides so remote keys keep working
+    LaunchedEffect(showOsd, drawer) {
+        if (!showOsd && drawer == PlayerDrawer.NONE) {
+            runCatching { rootFocusRequester.requestFocus() }
+        } else if (showOsd && drawer == PlayerDrawer.NONE) {
+            delay(60L)
+            runCatching { playPauseFocusRequester.requestFocus() }
         }
     }
 
@@ -330,10 +347,24 @@ fun TvPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(rootFocusRequester)
+            .focusable()
             .onPreviewKeyEvent { ev ->
                 if (ev.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                osdInteractionTick++
                 when (ev.nativeKeyEvent.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (!showOsd && drawer == PlayerDrawer.NONE) {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            showOsd = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
                         if (!showOsd && drawer == PlayerDrawer.NONE) {
                             showOsd = true
                             true
@@ -355,8 +386,18 @@ fun TvPlayerScreen(
                             true
                         } else false
                     }
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
                         if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        showOsd = true
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        exoPlayer.play()
+                        showOsd = true
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                        exoPlayer.pause()
                         showOsd = true
                         true
                     }
@@ -375,6 +416,8 @@ fun TvPlayerScreen(
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     useController = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -720,6 +763,7 @@ fun TvPlayerScreen(
                         text = if (isPlaying) "Duraklat" else "Oynat",
                         active = true,
                         accent = BiColors.Emerald,
+                        modifier = Modifier.focusRequester(playPauseFocusRequester),
                         leading = {
                             Icon(
                                 if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
