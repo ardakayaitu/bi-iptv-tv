@@ -1433,14 +1433,13 @@ private fun HistorySection(
     onClearAll: () -> Unit,
 ) {
     var menuItem by remember { mutableStateOf<WatchHistoryItem?>(null) }
-    var modalReady by remember(menuItem) { mutableStateOf(false) }
+    var sawFreshOkDown by remember(menuItem) { mutableStateOf(false) }
     val firstBtnFocus = remember { FocusRequester() }
 
     LaunchedEffect(menuItem) {
         if (menuItem != null) {
-            modalReady = false
-            delay(300L)
-            modalReady = true
+            sawFreshOkDown = false
+            delay(50L)
             runCatching { firstBtnFocus.requestFocus() }
         }
     }
@@ -1516,7 +1515,31 @@ private fun HistorySection(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color(0xAA020617))
-                    .onPreviewKeyEvent { !modalReady },
+                    .onPreviewKeyEvent { ev ->
+                        val code = ev.nativeKeyEvent.keyCode
+                        val isOk = code == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
+                            code == android.view.KeyEvent.KEYCODE_ENTER ||
+                            code == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER
+                        if (!isOk) return@onPreviewKeyEvent false
+                        when (ev.nativeKeyEvent.action) {
+                            android.view.KeyEvent.ACTION_DOWN -> {
+                                if (ev.nativeKeyEvent.repeatCount == 0) {
+                                    sawFreshOkDown = true
+                                    false
+                                } else {
+                                    true // swallow key repeats from the long-press
+                                }
+                            }
+                            android.view.KeyEvent.ACTION_UP -> {
+                                if (!sawFreshOkDown) {
+                                    true // swallow the release of the long-press that opened this modal
+                                } else {
+                                    false
+                                }
+                            }
+                            else -> false
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
@@ -1543,7 +1566,6 @@ private fun HistorySection(
                         leading = { Icon(Icons.Default.Delete, contentDescription = null, tint = BiColors.Rose) },
                         modifier = Modifier.fillMaxWidth().focusRequester(firstBtnFocus),
                         onClick = {
-                            if (!modalReady) return@TvButton
                             menuItem = null
                             onDeleteItem(target)
                         },
@@ -1555,7 +1577,6 @@ private fun HistorySection(
                         leading = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White) },
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            if (!modalReady) return@TvButton
                             menuItem = null
                             onResume(target)
                         },
@@ -1565,7 +1586,6 @@ private fun HistorySection(
                         accent = BiColors.Amber,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            if (!modalReady) return@TvButton
                             menuItem = null
                             onClearAll()
                         },
@@ -1574,7 +1594,6 @@ private fun HistorySection(
                         text = "İptal",
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            if (!modalReady) return@TvButton
                             menuItem = null
                         },
                     )

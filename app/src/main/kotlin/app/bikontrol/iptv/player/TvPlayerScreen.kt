@@ -15,8 +15,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,10 +27,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -62,12 +68,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -94,8 +104,10 @@ import app.bikontrol.iptv.ui.BiColors
 import app.bikontrol.iptv.ui.TvBadge
 import app.bikontrol.iptv.ui.TvButton
 import app.bikontrol.iptv.ui.TvFocusableSurface
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private enum class PlayerDrawer { NONE, AUDIO, SUBTITLES, ONLINE_SUB, SUB_STYLE }
 
@@ -146,6 +158,11 @@ fun TvPlayerScreen(
     var playbackEnded by remember(request.url) { mutableStateOf(false) }
     val nextEpFocusRequester = remember { FocusRequester() }
 
+    // Interactive seekbar scrub state
+    var scrubPositionMs by remember(request.url) { mutableStateOf<Long?>(null) }
+    var seekBarFocused by remember { mutableStateOf(false) }
+    var scrubCommitJob by remember { mutableStateOf<Job?>(null) }
+
     var audioTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
     var textTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
     var currentTracks by remember { mutableStateOf<Tracks>(Tracks.EMPTY) }
@@ -163,6 +180,7 @@ fun TvPlayerScreen(
     var subResults by remember { mutableStateOf<List<SubtitleSearchResult>>(emptyList()) }
     var subSearching by remember { mutableStateOf(false) }
     var subLoadingId by remember { mutableStateOf<String?>(null) }
+    var loadedSubItemId by remember(request.url) { mutableStateOf<String?>(null) }
 
     val exoPlayer = remember(request.url) {
         val dsFactory = OkHttpDataSource.Factory(XtreamClient.httpClient)
@@ -186,6 +204,15 @@ fun TvPlayerScreen(
                 prepare()
                 playWhenReady = true
             }
+    }
+
+    fun commitScrub() {
+        scrubCommitJob?.cancel()
+        scrubCommitJob = null
+        val target = scrubPositionMs ?: return
+        exoPlayer.seekTo(target.coerceIn(0L, durationMs.coerceAtLeast(0L)))
+        positionMs = target
+        scrubPositionMs = null
     }
 
     fun applyExternalSubtitle(rawSrt: String, label: String, delay: Double) {
@@ -364,8 +391,8 @@ fun TvPlayerScreen(
     }
 
     // Auto-hide OSD after 6s when playing and no drawer open
-    LaunchedEffect(showOsd, drawer, isPlaying, osdInteractionTick) {
-        if (showOsd && drawer == PlayerDrawer.NONE && isPlaying) {
+    LaunchedEffect(showOsd, drawer, isPlaying, osdInteractionTick, scrubPositionMs) {
+        if (showOsd && drawer == PlayerDrawer.NONE && isPlaying && scrubPositionMs == null) {
             delay(6000L)
             showOsd = false
         }
@@ -387,6 +414,11 @@ fun TvPlayerScreen(
     BackHandler {
         when {
             drawer != PlayerDrawer.NONE -> drawer = PlayerDrawer.NONE
+            scrubPositionMs != null -> {
+                scrubCommitJob?.cancel()
+                scrubCommitJob = null
+                scrubPositionMs = null
+            }
             showNextEpOverlay -> {
                 showNextEpOverlay = false
                 nextEpDismissed = true
@@ -411,6 +443,11 @@ fun TvPlayerScreen(
                     if (ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN && ev.nativeKeyEvent.repeatCount == 0) {
                         when {
                             drawer != PlayerDrawer.NONE -> drawer = PlayerDrawer.NONE
+                            scrubPositionMs != null -> {
+                                scrubCommitJob?.cancel()
+                                scrubCommitJob = null
+                                scrubPositionMs = null
+                            }
                             showNextEpOverlay -> {
                                 showNextEpOverlay = false
                                 nextEpDismissed = true
@@ -719,7 +756,7 @@ fun TvPlayerScreen(
                                                         activeSubLabel = "${item.language.uppercase()} • ${item.provider}"
                                                         subDelaySecs = 0.0
                                                         applyExternalSubtitle(raw, activeSubLabel!!, 0.0)
-                                                        drawer = PlayerDrawer.NONE
+                                                        loadedSubItemId = item.id
                                                         onToast("Altyazı yüklendi: ${item.releaseName}")
                                                     }.onFailure {
                                                         onToast("Altyazı indirilemedi: ${it.message}")
@@ -751,8 +788,12 @@ fun TvPlayerScreen(
                                                     modifier = Modifier.weight(1f),
                                                 )
                                                 Text(
-                                                    text = if (subLoadingId == item.id) "Yükleniyor..." else "Yükle",
-                                                    color = BiColors.Emerald,
+                                                    text = when {
+                                                        subLoadingId == item.id -> "Yükleniyor..."
+                                                        loadedSubItemId == item.id -> "✓ Yüklü"
+                                                        else -> "Yükle"
+                                                    },
+                                                    color = if (loadedSubItemId == item.id) BiColors.Cyan else BiColors.Emerald,
                                                     fontSize = 12.sp,
                                                     fontWeight = FontWeight.Bold,
                                                 )
@@ -815,23 +856,188 @@ fun TvPlayerScreen(
                     PlayerDrawer.NONE -> Unit
                 }
 
-                // Seek progress bar for VOD/Series
+                // Interactive seek progress bar for VOD/Series
                 if (isVod) {
-                    Row(
+                    val displayPosMs = scrubPositionMs ?: positionMs
+                    val isScrubbing = scrubPositionMs != null
+                    val fraction = (displayPosMs.toFloat() / durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                    val density = LocalDensity.current
+
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(formatMs(positionMs), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        LinearProgressIndicator(
-                            progress = { (positionMs.toFloat() / durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(6.dp),
-                            color = BiColors.Emerald,
-                            trackColor = Color(0x66334155),
-                        )
-                        Text(formatMs(durationMs), color = BiColors.TextSecondary, fontSize = 12.sp)
+                        if (seekBarFocused || isScrubbing) {
+                            Text(
+                                text = if (isScrubbing) {
+                                    "Hedef: ${formatMs(displayPosMs)}  •  Bırakınca veya OK ile gider"
+                                } else {
+                                    "◀ ▶ Süreyi sürükle • OK: Git"
+                                },
+                                color = if (isScrubbing) BiColors.Cyan else BiColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = if (isScrubbing) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.padding(start = 52.dp),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = formatMs(displayPosMs),
+                                color = if (isScrubbing) BiColors.Cyan else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            BoxWithConstraints(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(
+                                        BorderStroke(
+                                            if (seekBarFocused) 1.5.dp else 0.dp,
+                                            if (seekBarFocused) BiColors.Cyan else Color.Transparent,
+                                        ),
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .background(
+                                        if (seekBarFocused) Color(0x3322D3EE) else Color.Transparent,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .onFocusChanged {
+                                        seekBarFocused = it.isFocused
+                                        if (!it.isFocused && scrubPositionMs != null) {
+                                            commitScrub()
+                                        }
+                                    }
+                                    .focusable()
+                                    .onPreviewKeyEvent { ev ->
+                                        val code = ev.nativeKeyEvent.keyCode
+                                        when (code) {
+                                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                if (ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                                    scrubCommitJob?.cancel()
+                                                    scrubCommitJob = null
+                                                    osdInteractionTick++
+                                                    val rep = ev.nativeKeyEvent.repeatCount
+                                                    val step = when {
+                                                        rep == 0 -> 10_000L
+                                                        rep <= 4 -> 15_000L
+                                                        rep <= 12 -> 30_000L
+                                                        else -> 60_000L
+                                                    }
+                                                    val dir = if (code == KeyEvent.KEYCODE_DPAD_RIGHT) 1L else -1L
+                                                    val base = scrubPositionMs ?: positionMs
+                                                    scrubPositionMs = (base + dir * step).coerceIn(0L, durationMs)
+                                                    true
+                                                } else if (ev.nativeKeyEvent.action == KeyEvent.ACTION_UP) {
+                                                    if (scrubPositionMs != null) {
+                                                        scrubCommitJob?.cancel()
+                                                        scrubCommitJob = scope.launch {
+                                                            delay(350L)
+                                                            commitScrub()
+                                                        }
+                                                    }
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_CENTER,
+                                            KeyEvent.KEYCODE_ENTER,
+                                            KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                                                if (ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                                    osdInteractionTick++
+                                                    if (scrubPositionMs != null) commitScrub()
+                                                }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
+                                    .pointerInput(durationMs) {
+                                        detectTapGestures { offset ->
+                                            if (size.width <= 0 || durationMs <= 0L) return@detectTapGestures
+                                            osdInteractionTick++
+                                            val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                            val target = (frac * durationMs).toLong().coerceIn(0L, durationMs)
+                                            scrubCommitJob?.cancel()
+                                            scrubCommitJob = null
+                                            scrubPositionMs = null
+                                            exoPlayer.seekTo(target)
+                                            positionMs = target
+                                        }
+                                    }
+                                    .pointerInput(durationMs) {
+                                        detectHorizontalDragGestures(
+                                            onDragStart = { offset ->
+                                                if (size.width <= 0 || durationMs <= 0L) return@detectHorizontalDragGestures
+                                                scrubCommitJob?.cancel()
+                                                scrubCommitJob = null
+                                                osdInteractionTick++
+                                                val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                scrubPositionMs = (frac * durationMs).toLong().coerceIn(0L, durationMs)
+                                            },
+                                            onHorizontalDrag = { change, _ ->
+                                                if (size.width <= 0 || durationMs <= 0L) return@detectHorizontalDragGestures
+                                                change.consume()
+                                                osdInteractionTick++
+                                                val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                scrubPositionMs = (frac * durationMs).toLong().coerceIn(0L, durationMs)
+                                            },
+                                            onDragEnd = {
+                                                commitScrub()
+                                            },
+                                            onDragCancel = {
+                                                scrubCommitJob?.cancel()
+                                                scrubCommitJob = null
+                                                scrubPositionMs = null
+                                            },
+                                        )
+                                    },
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                val trackHeight = if (seekBarFocused || isScrubbing) 8.dp else 6.dp
+                                val thumbSize = if (seekBarFocused || isScrubbing) 18.dp else 12.dp
+                                val thumbSizePx = with(density) { thumbSize.toPx() }
+                                val barWidthPx = constraints.maxWidth.toFloat()
+                                val thumbOffsetX = ((barWidthPx - thumbSizePx) * fraction).coerceIn(0f, (barWidthPx - thumbSizePx).coerceAtLeast(0f))
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 6.dp)
+                                        .height(trackHeight)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0x66334155)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .fillMaxWidth(fraction = fraction)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(if (isScrubbing) BiColors.Cyan else BiColors.Emerald),
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(thumbOffsetX.roundToInt(), 0) }
+                                        .size(thumbSize)
+                                        .background(
+                                            if (isScrubbing || seekBarFocused) Color.White else BiColors.Emerald,
+                                            CircleShape,
+                                        )
+                                        .border(
+                                            BorderStroke(2.dp, if (isScrubbing) BiColors.Cyan else BiColors.Emerald),
+                                            CircleShape,
+                                        ),
+                                )
+                            }
+                            Text(formatMs(durationMs), color = BiColors.TextSecondary, fontSize = 12.sp)
+                        }
                     }
                 }
 
