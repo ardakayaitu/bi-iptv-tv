@@ -60,7 +60,6 @@ fun TvFocusableSurface(
                 shape = shape,
             )
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
     ) {
         content(focused)

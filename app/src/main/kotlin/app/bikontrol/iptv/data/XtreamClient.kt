@@ -80,37 +80,49 @@ object XtreamClient {
         return "$base/series/${enc(src.username)}/${enc(src.password)}/$episodeId.$cleanExt"
     }
 
-    suspend fun syncSource(db: IptvDatabase, src: IptvSource): SyncResult {
+    suspend fun syncSource(
+        db: IptvDatabase,
+        src: IptvSource,
+        onProgress: (String) -> Unit = {},
+    ): SyncResult = withContext(Dispatchers.IO) {
         if (src.sourceType == "m3u_url") {
+            onProgress("M3U listesi indiriliyor...")
             val content = getText(src.serverUrl)
+            onProgress("Kanallar işleniyor...")
             val channels = parseM3u(src.id, content)
             val liveCount = db.replaceSourceChannels(src.id, channels)
             db.updateSyncStats(src.id, liveCount, 0, 0)
-            return SyncResult(liveCount, 0, 0)
+            return@withContext SyncResult(liveCount, 0, 0)
         }
 
         // Xtream Codes
+        onProgress("Canlı kanallar indiriliyor...")
         val liveCats = parseCategoryMap(runCatching { getText(apiUrl(src, "get_live_categories")) }.getOrDefault("[]"))
         val liveJson = getText(apiUrl(src, "get_live_streams"))
+        onProgress("Canlı kanallar kaydediliyor...")
         val liveList = parseLiveStreams(src, liveCats, liveJson)
         val liveCount = db.replaceSourceChannels(src.id, liveList)
 
         val vodCount = runCatching {
+            onProgress("Filmler indiriliyor...")
             val vodCats = parseCategoryMap(runCatching { getText(apiUrl(src, "get_vod_categories")) }.getOrDefault("[]"))
             val vodJson = getText(apiUrl(src, "get_vod_streams"))
             val vodList = parseVodStreams(src.id, vodCats, vodJson)
+            onProgress("Filmler kaydediliyor (${vodList.size})...")
             db.replaceSourceVod(src.id, vodList)
         }.getOrDefault(0)
 
         val seriesCount = runCatching {
+            onProgress("Diziler indiriliyor...")
             val serCats = parseCategoryMap(runCatching { getText(apiUrl(src, "get_series_categories")) }.getOrDefault("[]"))
             val serJson = getText(apiUrl(src, "get_series"))
             val serList = parseSeriesStreams(src.id, serCats, serJson)
+            onProgress("Diziler kaydediliyor (${serList.size})...")
             db.replaceSourceSeries(src.id, serList)
         }.getOrDefault(0)
 
         db.updateSyncStats(src.id, liveCount, vodCount, seriesCount)
-        return SyncResult(liveCount, vodCount, seriesCount)
+        SyncResult(liveCount, vodCount, seriesCount)
     }
 
     private fun parseCategoryMap(jsonStr: String): Map<String, String> {
@@ -237,14 +249,14 @@ object XtreamClient {
         return out
     }
 
-    suspend fun fetchVodInfo(src: IptvSource, vod: IptvVodItem): IptvVodInfo {
-        if (src.sourceType != "xtream") return IptvVodInfo()
+    suspend fun fetchVodInfo(src: IptvSource, vod: IptvVodItem): IptvVodInfo = withContext(Dispatchers.IO) {
+        if (src.sourceType != "xtream") return@withContext IptvVodInfo()
         val txt = getText(apiUrl(src, "get_vod_info", "&vod_id=${enc(vod.streamId)}"))
-        val root = runCatching { JSONObject(txt) }.getOrNull() ?: return IptvVodInfo()
-        val info = root.optJSONObject("info") ?: return IptvVodInfo()
+        val root = runCatching { JSONObject(txt) }.getOrNull() ?: return@withContext IptvVodInfo()
+        val info = root.optJSONObject("info") ?: return@withContext IptvVodInfo()
         val backdrops = info.optJSONArray("backdrop_path")
         val backdrop = if (backdrops != null && backdrops.length() > 0) backdrops.optString(0) else optStr(info, "movie_image")
-        return IptvVodInfo(
+        IptvVodInfo(
             plot = optStr(info, "plot", "description"),
             cast = optStr(info, "cast", "actors"),
             director = optStr(info, "director"),
@@ -256,7 +268,7 @@ object XtreamClient {
         )
     }
 
-    suspend fun fetchSeriesDetail(src: IptvSource, series: IptvSeriesItem): IptvSeriesDetail {
+    suspend fun fetchSeriesDetail(src: IptvSource, series: IptvSeriesItem): IptvSeriesDetail = withContext(Dispatchers.IO) {
         val txt = getText(apiUrl(src, "get_series_info", "&series_id=${enc(series.seriesId)}"))
         val root = JSONObject(txt)
         val info = root.optJSONObject("info") ?: JSONObject()
@@ -289,7 +301,7 @@ object XtreamClient {
         }
         episodes.sortWith(compareBy({ it.season }, { it.episodeNum }))
 
-        return IptvSeriesDetail(
+        IptvSeriesDetail(
             seriesId = series.seriesId,
             name = optStr(info, "name").ifEmpty { series.name },
             coverUrl = optStr(info, "cover").ifEmpty { series.coverUrl },
@@ -303,12 +315,12 @@ object XtreamClient {
         )
     }
 
-    suspend fun fetchShortEpg(src: IptvSource, streamId: String): List<EpgEntry> {
-        if (src.sourceType != "xtream") return emptyList()
+    suspend fun fetchShortEpg(src: IptvSource, streamId: String): List<EpgEntry> = withContext(Dispatchers.IO) {
+        if (src.sourceType != "xtream") return@withContext emptyList()
         val txt = runCatching { getText(apiUrl(src, "get_short_epg", "&stream_id=${enc(streamId)}&limit=6")) }
-            .getOrNull() ?: return emptyList()
-        val root = runCatching { JSONObject(txt) }.getOrNull() ?: return emptyList()
-        val arr = root.optJSONArray("epg_listings") ?: return emptyList()
+            .getOrNull() ?: return@withContext emptyList()
+        val root = runCatching { JSONObject(txt) }.getOrNull() ?: return@withContext emptyList()
+        val arr = root.optJSONArray("epg_listings") ?: return@withContext emptyList()
         val out = mutableListOf<EpgEntry>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
@@ -321,6 +333,6 @@ object XtreamClient {
                 end = optStr(o, "end").substringAfter(' ', optStr(o, "end")).take(5),
             )
         }
-        return out
+        out
     }
 }

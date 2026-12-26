@@ -9,6 +9,10 @@ data class MediaVariantMeta(
 
 object MediaVariantUtils {
 
+    private val WS_RE = Regex("\\s+")
+    private val NON_ALNUM_UPPER_RE = Regex("[^A-Z0-9]+")
+    private val NON_ALNUM_LOWER_RE = Regex("[^a-z0-9]+")
+
     fun normalizeTurkish(input: String): String {
         val sb = StringBuilder(input.length)
         for (ch in input) {
@@ -22,7 +26,7 @@ object MediaVariantUtils {
                 else -> sb.append(ch)
             }
         }
-        return sb.toString().lowercase().trim().replace(Regex("\\s+"), " ")
+        return sb.toString().lowercase().trim().replace(WS_RE, " ")
     }
 
     fun sanitizeTmdbId(raw: String?): String {
@@ -31,7 +35,7 @@ object MediaVariantUtils {
     }
 
     private fun hasWord(haystackUpper: String, needle: String): Boolean {
-        return haystackUpper.split(Regex("[^A-Z0-9]+")).any { it == needle }
+        return haystackUpper.split(NON_ALNUM_UPPER_RE).any { it == needle }
     }
 
     private val leadingBracketMap = mapOf(
@@ -221,7 +225,7 @@ object MediaVariantUtils {
             }
         }
 
-        val kept = cleaned.split(Regex("\\s+")).filter { tok ->
+        val kept = cleaned.split(WS_RE).filter { tok ->
             val bare = tok.trim('-', ':', '|', '•', '/', ',', '.').uppercase()
             bare.isNotEmpty() && !noiseTokenSet.contains(bare)
         }
@@ -232,7 +236,7 @@ object MediaVariantUtils {
             "tmdb:$cleanTmdb"
         } else {
             val norm = normalizeTurkish(cleanTitle)
-                .replace(Regex("[^a-z0-9]+"), " ")
+                .replace(NON_ALNUM_LOWER_RE, " ")
                 .trim()
             "title:$norm"
         }

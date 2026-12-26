@@ -113,6 +113,7 @@ fun BiIptvApp(
     var prefs by remember { mutableStateOf(db.getPrefs()) }
     var sources by remember { mutableStateOf(db.listSources()) }
     var syncingId by remember { mutableStateOf<String?>(null) }
+    var syncStatusText by remember { mutableStateOf("Senkronize...") }
     var toastMsg by remember { mutableStateOf<String?>(null) }
 
     // Self-update state
@@ -200,10 +201,15 @@ fun BiIptvApp(
     fun syncSourceAsync(src: IptvSource) {
         if (syncingId != null) return
         syncingId = src.id
+        syncStatusText = "Başlatılıyor..."
         showToast("${src.name} senkronize ediliyor...")
         scope.launch {
             runCatching {
-                val res = XtreamClient.syncSource(db, src)
+                val res = XtreamClient.syncSource(db, src) { stage ->
+                    scope.launch(Dispatchers.Main) {
+                        syncStatusText = stage
+                    }
+                }
                 reloadAllData()
                 showToast("Hazır: ${res.liveCount} kanal, ${res.vodCount} film, ${res.seriesCount} dizi")
             }.onFailure {
@@ -303,59 +309,65 @@ fun BiIptvApp(
 
     // Play helpers
     fun playChannel(ch: IptvChannel) {
-        val url = ch.streamUrl.ifBlank {
-            val src = db.getSource(ch.sourceId) ?: return
-            XtreamClient.buildLiveUrl(src, ch.streamId)
+        scope.launch {
+            val url = ch.streamUrl.ifBlank {
+                val src = withContext(Dispatchers.IO) { db.getSource(ch.sourceId) } ?: return@launch
+                XtreamClient.buildLiveUrl(src, ch.streamId)
+            }
+            activePlayback = PlaybackRequest(
+                sourceId = ch.sourceId,
+                mediaType = "live",
+                itemKey = ch.id.toString(),
+                url = url,
+                title = ch.name,
+                subtitle = ch.groupName,
+                posterUrl = ch.logoUrl,
+            )
         }
-        activePlayback = PlaybackRequest(
-            sourceId = ch.sourceId,
-            mediaType = "live",
-            itemKey = ch.id.toString(),
-            url = url,
-            title = ch.name,
-            subtitle = ch.groupName,
-            posterUrl = ch.logoUrl,
-        )
     }
 
     fun playVod(v: IptvVodItem, resumeSecs: Double = 0.0) {
-        val src = db.getSource(v.sourceId) ?: return
-        val url = XtreamClient.buildVodUrl(src, v.streamId, v.containerExtension)
-        activePlayback = PlaybackRequest(
-            sourceId = v.sourceId,
-            mediaType = "vod",
-            itemKey = v.id.toString(),
-            url = url,
-            title = v.cleanTitle.ifBlank { v.name },
-            searchTitle = v.cleanTitle.ifBlank { v.name },
-            subtitle = v.groupName,
-            posterUrl = v.posterUrl,
-            resumeSecs = resumeSecs,
-        )
+        scope.launch {
+            val src = withContext(Dispatchers.IO) { db.getSource(v.sourceId) } ?: return@launch
+            val url = XtreamClient.buildVodUrl(src, v.streamId, v.containerExtension)
+            activePlayback = PlaybackRequest(
+                sourceId = v.sourceId,
+                mediaType = "vod",
+                itemKey = v.id.toString(),
+                url = url,
+                title = v.cleanTitle.ifBlank { v.name },
+                searchTitle = v.cleanTitle.ifBlank { v.name },
+                subtitle = v.groupName,
+                posterUrl = v.posterUrl,
+                resumeSecs = resumeSecs,
+            )
+        }
     }
 
     fun playEpisode(s: IptvSeriesItem, ep: IptvEpisode, allEps: List<IptvEpisode>, resumeSecs: Double = 0.0) {
-        val src = db.getSource(s.sourceId) ?: return
-        val url = XtreamClient.buildEpisodeUrl(src, ep.id, ep.containerExtension)
-        val cleanName = s.cleanTitle.ifBlank { s.name }
-        val idx = allEps.indexOfFirst { it.id == ep.id }
-        val next = if (idx >= 0 && idx + 1 < allEps.size) allEps[idx + 1] else null
-        activePlayback = PlaybackRequest(
-            sourceId = s.sourceId,
-            mediaType = "series",
-            itemKey = "${s.id}:${ep.id}:${ep.containerExtension}",
-            url = url,
-            title = "$cleanName • S${ep.season}B${ep.episodeNum} - ${ep.title}",
-            searchTitle = cleanName,
-            subtitle = cleanName,
-            posterUrl = s.coverUrl,
-            resumeSecs = resumeSecs,
-            season = ep.season,
-            episode = ep.episodeNum,
-            nextEpisode = next,
-            seriesRef = s,
-            allEpisodes = allEps,
-        )
+        scope.launch {
+            val src = withContext(Dispatchers.IO) { db.getSource(s.sourceId) } ?: return@launch
+            val url = XtreamClient.buildEpisodeUrl(src, ep.id, ep.containerExtension)
+            val cleanName = s.cleanTitle.ifBlank { s.name }
+            val idx = allEps.indexOfFirst { it.id == ep.id }
+            val next = if (idx >= 0 && idx + 1 < allEps.size) allEps[idx + 1] else null
+            activePlayback = PlaybackRequest(
+                sourceId = s.sourceId,
+                mediaType = "series",
+                itemKey = "${s.id}:${ep.id}:${ep.containerExtension}",
+                url = url,
+                title = "$cleanName • S${ep.season}B${ep.episodeNum} - ${ep.title}",
+                searchTitle = cleanName,
+                subtitle = cleanName,
+                posterUrl = s.coverUrl,
+                resumeSecs = resumeSecs,
+                season = ep.season,
+                episode = ep.episodeNum,
+                nextEpisode = next,
+                seriesRef = s,
+                allEpisodes = allEps,
+            )
+        }
     }
 
     // If video player is open, render fullscreen
@@ -459,7 +471,7 @@ fun BiIptvApp(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = BiColors.Cyan)
-                        Text("Senkronize...", color = BiColors.Cyan, fontSize = 11.sp)
+                        Text(syncStatusText, color = BiColors.Cyan, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -550,8 +562,14 @@ fun BiIptvApp(
                         },
                         onPlayChannel = ::playChannel,
                         onToggleFavorite = { ch ->
-                            db.toggleChannelFavorite(ch.id)
-                            channels = db.searchChannels(searchQuery, selectedLiveGroup, favOnly)
+                            scope.launch {
+                                val updated = withContext(Dispatchers.IO) {
+                                    db.toggleChannelFavorite(ch.id)
+                                    db.searchChannels(searchQuery, selectedLiveGroup, favOnly)
+                                }
+                                channels = updated
+                                selectedChannel = updated.find { it.id == ch.id } ?: selectedChannel?.copy(isFavorite = !ch.isFavorite)
+                            }
                         },
                     )
 
@@ -573,9 +591,14 @@ fun BiIptvApp(
                                 },
                                 onPlay = { playVod(curVod) },
                                 onToggleFav = {
-                                    val fav = db.toggleVodFavorite(curVod.id)
-                                    selectedVod = curVod.copy(isFavorite = fav)
-                                    vodList = db.searchVod(searchQuery, selectedVodGroup, favOnly, groupVariants)
+                                    scope.launch {
+                                        val (fav, list) = withContext(Dispatchers.IO) {
+                                            val f = db.toggleVodFavorite(curVod.id)
+                                            f to db.searchVod(searchQuery, selectedVodGroup, favOnly, groupVariants)
+                                        }
+                                        selectedVod = curVod.copy(isFavorite = fav)
+                                        vodList = list
+                                    }
                                 },
                             )
                         } else {
@@ -626,9 +649,14 @@ fun BiIptvApp(
                                     playEpisode(curSeries, ep, seriesDetail?.episodes.orEmpty())
                                 },
                                 onToggleFav = {
-                                    val fav = db.toggleSeriesFavorite(curSeries.id)
-                                    selectedSeries = curSeries.copy(isFavorite = fav)
-                                    seriesList = db.searchSeries(searchQuery, selectedSeriesGroup, favOnly, groupVariants)
+                                    scope.launch {
+                                        val (fav, list) = withContext(Dispatchers.IO) {
+                                            val f = db.toggleSeriesFavorite(curSeries.id)
+                                            f to db.searchSeries(searchQuery, selectedSeriesGroup, favOnly, groupVariants)
+                                        }
+                                        selectedSeries = curSeries.copy(isFavorite = fav)
+                                        seriesList = list
+                                    }
                                 },
                             )
                         } else {
@@ -659,39 +687,47 @@ fun BiIptvApp(
                     TvTab.HISTORY -> HistorySection(
                         items = history,
                         onResume = { h ->
-                            val src = db.getSource(h.sourceId) ?: run {
-                                showToast("Kaynak bulunamadı."); return@HistorySection
-                            }
-                            when (h.mediaType) {
-                                "live" -> {
-                                    val chId = h.itemKey.toLongOrNull() ?: return@HistorySection
-                                    val ch = db.searchChannels("", "", false, 2000).find { it.id == chId }
-                                    if (ch != null) playChannel(ch)
+                            scope.launch {
+                                val src = withContext(Dispatchers.IO) { db.getSource(h.sourceId) }
+                                if (src == null) {
+                                    showToast("Kaynak bulunamadı.")
+                                    return@launch
                                 }
-                                "vod" -> {
-                                    val vId = h.itemKey.toLongOrNull() ?: return@HistorySection
-                                    val v = db.searchVod("", "", false, false, 2000).find { it.id == vId }
-                                    if (v != null) playVod(v, if (h.positionSecs > 15) h.positionSecs else 0.0)
-                                }
-                                "series" -> {
-                                    val parts = h.itemKey.split(":")
-                                    val epId = parts.getOrNull(1) ?: return@HistorySection
-                                    val ext = parts.getOrNull(2) ?: "mp4"
-                                    val url = XtreamClient.buildEpisodeUrl(src, epId, ext)
-                                    val se = Regex("S(\\d+)B(\\d+)").find(h.title)
-                                    activePlayback = PlaybackRequest(
-                                        sourceId = h.sourceId,
-                                        mediaType = "series",
-                                        itemKey = h.itemKey,
-                                        url = url,
-                                        title = h.title,
-                                        searchTitle = h.subtitle.ifBlank { h.title },
-                                        subtitle = h.subtitle,
-                                        posterUrl = h.posterUrl,
-                                        resumeSecs = if (h.positionSecs > 15) h.positionSecs else 0.0,
-                                        season = se?.groupValues?.get(1)?.toIntOrNull(),
-                                        episode = se?.groupValues?.get(2)?.toIntOrNull(),
-                                    )
+                                when (h.mediaType) {
+                                    "live" -> {
+                                        val chId = h.itemKey.toLongOrNull() ?: return@launch
+                                        val ch = withContext(Dispatchers.IO) {
+                                            db.searchChannels("", "", false, 2000).find { it.id == chId }
+                                        }
+                                        if (ch != null) playChannel(ch)
+                                    }
+                                    "vod" -> {
+                                        val vId = h.itemKey.toLongOrNull() ?: return@launch
+                                        val v = withContext(Dispatchers.IO) {
+                                            db.searchVod("", "", false, false, 2000).find { it.id == vId }
+                                        }
+                                        if (v != null) playVod(v, if (h.positionSecs > 15) h.positionSecs else 0.0)
+                                    }
+                                    "series" -> {
+                                        val parts = h.itemKey.split(":")
+                                        val epId = parts.getOrNull(1) ?: return@launch
+                                        val ext = parts.getOrNull(2) ?: "mp4"
+                                        val url = XtreamClient.buildEpisodeUrl(src, epId, ext)
+                                        val se = Regex("S(\\d+)B(\\d+)").find(h.title)
+                                        activePlayback = PlaybackRequest(
+                                            sourceId = h.sourceId,
+                                            mediaType = "series",
+                                            itemKey = h.itemKey,
+                                            url = url,
+                                            title = h.title,
+                                            searchTitle = h.subtitle.ifBlank { h.title },
+                                            subtitle = h.subtitle,
+                                            posterUrl = h.posterUrl,
+                                            resumeSecs = if (h.positionSecs > 15) h.positionSecs else 0.0,
+                                            season = se?.groupValues?.get(1)?.toIntOrNull(),
+                                            episode = se?.groupValues?.get(2)?.toIntOrNull(),
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -712,18 +748,24 @@ fun BiIptvApp(
                         onInstallUpdate = ::installUpdate,
                         onSyncSource = ::syncSourceAsync,
                         onDeleteSource = { src ->
-                            db.deleteSource(src.id)
-                            scope.launch { reloadAllData() }
-                            showToast("${src.name} silindi.")
+                            scope.launch {
+                                withContext(Dispatchers.IO) { db.deleteSource(src.id) }
+                                reloadAllData()
+                                showToast("${src.name} silindi.")
+                            }
                         },
                         onAddManualSource = { src ->
-                            db.upsertSource(src)
-                            syncSourceAsync(src)
+                            scope.launch {
+                                withContext(Dispatchers.IO) { db.upsertSource(src) }
+                                syncSourceAsync(src)
+                            }
                         },
                         onSavePrefs = { newPrefs ->
                             prefs = newPrefs
-                            db.savePrefs(newPrefs)
-                            showToast("Tercihler kaydedildi.")
+                            scope.launch {
+                                withContext(Dispatchers.IO) { db.savePrefs(newPrefs) }
+                                showToast("Tercihler kaydedildi.")
+                            }
                         },
                     )
                 }

@@ -259,18 +259,31 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "bi_iptv.db", n
 
     fun searchChannels(query: String, groupName: String, favoritesOnly: Boolean, limit: Int = 300): List<IptvChannel> {
         val norm = MediaVariantUtils.normalizeTurkish(query)
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (norm.isNotEmpty()) {
+            clauses += "name_norm LIKE ?"
+            args += "%$norm%"
+        }
+        if (groupName.isNotEmpty()) {
+            clauses += "group_name = ?"
+            args += groupName
+        }
+        if (favoritesOnly) {
+            clauses += "is_favorite = 1"
+        }
+        val where = if (clauses.isEmpty()) "" else "WHERE " + clauses.joinToString(" AND ")
+        val lim = limit.coerceIn(1, 2000)
         val out = mutableListOf<IptvChannel>()
         readableDatabase.rawQuery(
             """
             SELECT id, source_id, stream_id, name, group_name, logo_url, epg_channel_id, stream_url, is_favorite
             FROM iptv_channels
-            WHERE (? = '' OR name_norm LIKE ?)
-              AND (? = '' OR group_name = ?)
-              AND (? = 0 OR is_favorite = 1)
+            $where
             ORDER BY is_favorite DESC, name ASC
-            LIMIT ?
+            LIMIT $lim
             """.trimIndent(),
-            arrayOf(norm, "%$norm%", groupName, groupName, if (favoritesOnly) "1" else "0", limit.toString())
+            if (args.isEmpty()) null else args.toTypedArray(),
         ).use { c ->
             while (c.moveToNext()) {
                 out += IptvChannel(
@@ -354,7 +367,21 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "bi_iptv.db", n
         limit: Int = 180,
     ): List<IptvVodItem> {
         val norm = MediaVariantUtils.normalizeTurkish(query)
-        val fetchLimit = if (groupVariants) (limit * 5).coerceIn(200, 1800) else limit
+        val fetchLimit = (if (groupVariants) (limit * 5).coerceIn(200, 1800) else limit).coerceIn(1, 2000)
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (norm.isNotEmpty()) {
+            clauses += "v.name_norm LIKE ?"
+            args += "%$norm%"
+        }
+        if (groupName.isNotEmpty()) {
+            clauses += "v.group_name = ?"
+            args += groupName
+        }
+        if (favoritesOnly) {
+            clauses += "v.is_favorite = 1"
+        }
+        val where = if (clauses.isEmpty()) "" else "WHERE " + clauses.joinToString(" AND ")
         val raw = mutableListOf<IptvVodItem>()
         readableDatabase.rawQuery(
             """
@@ -362,13 +389,11 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "bi_iptv.db", n
                    v.poster_url, v.container_extension, v.rating, v.is_favorite, v.tmdb_id, v.canonical_key
             FROM iptv_vod v
             LEFT JOIN iptv_sources s ON s.id = v.source_id
-            WHERE (? = '' OR v.name_norm LIKE ?)
-              AND (? = '' OR v.group_name = ?)
-              AND (? = 0 OR v.is_favorite = 1)
+            $where
             ORDER BY v.is_favorite DESC, v.name ASC
-            LIMIT ?
+            LIMIT $fetchLimit
             """.trimIndent(),
-            arrayOf(norm, "%$norm%", groupName, groupName, if (favoritesOnly) "1" else "0", fetchLimit.toString())
+            if (args.isEmpty()) null else args.toTypedArray(),
         ).use { c ->
             while (c.moveToNext()) {
                 val name = c.getString(4)
@@ -537,7 +562,21 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "bi_iptv.db", n
         limit: Int = 180,
     ): List<IptvSeriesItem> {
         val norm = MediaVariantUtils.normalizeTurkish(query)
-        val fetchLimit = if (groupVariants) (limit * 5).coerceIn(200, 1800) else limit
+        val fetchLimit = (if (groupVariants) (limit * 5).coerceIn(200, 1800) else limit).coerceIn(1, 2000)
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (norm.isNotEmpty()) {
+            clauses += "sr.name_norm LIKE ?"
+            args += "%$norm%"
+        }
+        if (groupName.isNotEmpty()) {
+            clauses += "sr.group_name = ?"
+            args += groupName
+        }
+        if (favoritesOnly) {
+            clauses += "sr.is_favorite = 1"
+        }
+        val where = if (clauses.isEmpty()) "" else "WHERE " + clauses.joinToString(" AND ")
         val raw = mutableListOf<IptvSeriesItem>()
         readableDatabase.rawQuery(
             """
@@ -545,13 +584,11 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "bi_iptv.db", n
                    sr.cover_url, sr.plot, sr.rating, sr.release_date, sr.is_favorite, sr.tmdb_id, sr.canonical_key
             FROM iptv_series sr
             LEFT JOIN iptv_sources s ON s.id = sr.source_id
-            WHERE (? = '' OR sr.name_norm LIKE ?)
-              AND (? = '' OR sr.group_name = ?)
-              AND (? = 0 OR sr.is_favorite = 1)
+            $where
             ORDER BY sr.is_favorite DESC, sr.name ASC
-            LIMIT ?
+            LIMIT $fetchLimit
             """.trimIndent(),
-            arrayOf(norm, "%$norm%", groupName, groupName, if (favoritesOnly) "1" else "0", fetchLimit.toString())
+            if (args.isEmpty()) null else args.toTypedArray(),
         ).use { c ->
             while (c.moveToNext()) {
                 val name = c.getString(4)
@@ -682,10 +719,11 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "bi_iptv.db", n
     }
 
     fun listHistory(limit: Int = 40): List<WatchHistoryItem> {
+        val lim = limit.coerceIn(1, 200)
         val out = mutableListOf<WatchHistoryItem>()
         readableDatabase.rawQuery(
-            "SELECT id, source_id, media_type, item_key, title, subtitle, poster_url, position_secs, duration_secs, updated_at FROM iptv_history ORDER BY updated_at DESC LIMIT ?",
-            arrayOf(limit.toString())
+            "SELECT id, source_id, media_type, item_key, title, subtitle, poster_url, position_secs, duration_secs, updated_at FROM iptv_history ORDER BY updated_at DESC LIMIT $lim",
+            null,
         ).use { c ->
             while (c.moveToNext()) {
                 out += WatchHistoryItem(
