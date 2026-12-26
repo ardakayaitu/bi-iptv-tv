@@ -18,11 +18,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +44,7 @@ import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,6 +68,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import app.bikontrol.iptv.data.AppPrefs
 import app.bikontrol.iptv.data.AppUpdater
 import app.bikontrol.iptv.data.EpgEntry
+import app.bikontrol.iptv.data.ImdbRepository
 import app.bikontrol.iptv.data.IptvChannel
 import app.bikontrol.iptv.data.IptvDatabase
 import app.bikontrol.iptv.data.IptvEpisode
@@ -128,6 +135,7 @@ fun BiIptvApp(
     var searchQuery by remember { mutableStateOf("") }
     var favOnly by remember { mutableStateOf(false) }
     var groupVariants by remember { mutableStateOf(true) }
+    var sortByImdb by remember { mutableStateOf(false) }
 
     // Active fullscreen player
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
@@ -146,6 +154,9 @@ fun BiIptvApp(
     var selectedVod by remember { mutableStateOf<IptvVodItem?>(null) }
     var vodVariants by remember { mutableStateOf<List<IptvVodItem>>(emptyList()) }
     var vodInfo by remember { mutableStateOf<IptvVodInfo?>(null) }
+    val vodGridState = rememberLazyGridState()
+    val vodCatListState = rememberLazyListState()
+    var lastOpenedVodId by remember { mutableStateOf<Long?>(null) }
 
     // Series state
     var seriesGroups by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -155,6 +166,9 @@ fun BiIptvApp(
     var seriesVariants by remember { mutableStateOf<List<IptvSeriesItem>>(emptyList()) }
     var seriesDetail by remember { mutableStateOf<IptvSeriesDetail?>(null) }
     var activeSeason by remember { mutableIntStateOf(1) }
+    val seriesGridState = rememberLazyGridState()
+    val seriesCatListState = rememberLazyListState()
+    var lastOpenedSeriesId by remember { mutableStateOf<Long?>(null) }
 
     // History
     var history by remember { mutableStateOf<List<WatchHistoryItem>>(emptyList()) }
@@ -180,9 +194,9 @@ fun BiIptvApp(
             val lg = db.listLiveGroups()
             val ch = db.searchChannels(searchQuery, selectedLiveGroup, favOnly)
             val vg = db.listVodGroups()
-            val vl = db.searchVod(searchQuery, selectedVodGroup, favOnly, groupVariants)
+            val vl = db.searchVod(searchQuery, selectedVodGroup, favOnly, groupVariants, sortByImdb)
             val sg = db.listSeriesGroups()
-            val sl = db.searchSeries(searchQuery, selectedSeriesGroup, favOnly, groupVariants)
+            val sl = db.searchSeries(searchQuery, selectedSeriesGroup, favOnly, groupVariants, sortByImdb)
             val hist = db.listHistory(40)
             withContext(Dispatchers.Main) {
                 sources = sList
@@ -279,7 +293,7 @@ fun BiIptvApp(
         }
     }
 
-    LaunchedEffect(searchQuery, favOnly, groupVariants, selectedLiveGroup, selectedVodGroup, selectedSeriesGroup, tab) {
+    LaunchedEffect(searchQuery, favOnly, groupVariants, sortByImdb, selectedLiveGroup, selectedVodGroup, selectedSeriesGroup, tab) {
         withContext(Dispatchers.IO) {
             when (tab) {
                 TvTab.LIVE -> {
@@ -289,12 +303,12 @@ fun BiIptvApp(
                 }
                 TvTab.VOD -> {
                     val vg = db.listVodGroups()
-                    val vl = db.searchVod(searchQuery, selectedVodGroup, favOnly, groupVariants)
+                    val vl = db.searchVod(searchQuery, selectedVodGroup, favOnly, groupVariants, sortByImdb)
                     withContext(Dispatchers.Main) { vodGroups = vg; vodList = vl }
                 }
                 TvTab.SERIES -> {
                     val sg = db.listSeriesGroups()
-                    val sl = db.searchSeries(searchQuery, selectedSeriesGroup, favOnly, groupVariants)
+                    val sl = db.searchSeries(searchQuery, selectedSeriesGroup, favOnly, groupVariants, sortByImdb)
                     withContext(Dispatchers.Main) { seriesGroups = sg; seriesList = sl }
                 }
                 TvTab.HISTORY -> {
@@ -304,6 +318,29 @@ fun BiIptvApp(
                 TvTab.SETTINGS -> {
                     val sList = db.listSources()
                     withContext(Dispatchers.Main) { sources = sList; prefs = db.getPrefs() }
+                }
+            }
+        }
+    }
+
+    // Background IMDb rating enrichment (zero API key via Cinemeta, cached in SQLite)
+    LaunchedEffect(tab, selectedVodGroup, selectedSeriesGroup, vodList.size, seriesList.size) {
+        if (tab == TvTab.VOD && selectedVod == null && vodList.any { it.ratingNum <= 0.0 }) {
+            ImdbRepository.enrichMissingVodRatings(db, vodList, maxToFetch = 30) { ckey, ratingTxt, ratingNum ->
+                withContext(Dispatchers.Main) {
+                    val updated = vodList.map {
+                        if (it.canonicalKey == ckey) it.copy(rating = ratingTxt, ratingNum = ratingNum) else it
+                    }
+                    vodList = if (sortByImdb) updated.sortedByDescending { it.ratingNum } else updated
+                }
+            }
+        } else if (tab == TvTab.SERIES && selectedSeries == null && seriesList.any { it.ratingNum <= 0.0 }) {
+            ImdbRepository.enrichMissingSeriesRatings(db, seriesList, maxToFetch = 30) { ckey, ratingTxt, ratingNum ->
+                withContext(Dispatchers.Main) {
+                    val updated = seriesList.map {
+                        if (it.canonicalKey == ckey) it.copy(rating = ratingTxt, ratingNum = ratingNum) else it
+                    }
+                    seriesList = if (sortByImdb) updated.sortedByDescending { it.ratingNum } else updated
                 }
             }
         }
@@ -534,6 +571,15 @@ fun BiIptvApp(
                                 },
                                 onClick = { groupVariants = !groupVariants },
                             )
+                            TvButton(
+                                text = "IMDb ↓",
+                                active = sortByImdb,
+                                accent = BiColors.Amber,
+                                leading = {
+                                    Icon(Icons.Default.Star, contentDescription = null, tint = if (sortByImdb) BiColors.Amber else BiColors.TextSecondary, modifier = Modifier.size(16.dp))
+                                },
+                                onClick = { sortByImdb = !sortByImdb },
+                            )
                         }
                         Spacer(Modifier.weight(1f))
                         if (sources.isNotEmpty()) {
@@ -596,7 +642,7 @@ fun BiIptvApp(
                                     scope.launch {
                                         val (fav, list) = withContext(Dispatchers.IO) {
                                             val f = db.toggleVodFavorite(curVod.id)
-                                            f to db.searchVod(searchQuery, selectedVodGroup, favOnly, groupVariants)
+                                            f to db.searchVod(searchQuery, selectedVodGroup, favOnly, groupVariants, sortByImdb)
                                         }
                                         selectedVod = curVod.copy(isFavorite = fav)
                                         vodList = list
@@ -607,17 +653,40 @@ fun BiIptvApp(
                             VodGridSection(
                                 groups = vodGroups,
                                 selectedGroup = selectedVodGroup,
-                                onSelectGroup = { selectedVodGroup = it },
+                                onSelectGroup = {
+                                    selectedVodGroup = it
+                                    lastOpenedVodId = null
+                                    scope.launch { vodGridState.scrollToItem(0) }
+                                },
                                 items = vodList,
+                                gridState = vodGridState,
+                                catListState = vodCatListState,
+                                restoreFocusId = lastOpenedVodId,
+                                onFocusRestored = { lastOpenedVodId = null },
                                 onOpenVod = { v ->
+                                    lastOpenedVodId = v.id
                                     selectedVod = v
                                     vodInfo = null
                                     vodVariants = emptyList()
                                     scope.launch {
                                         val vars = withContext(Dispatchers.IO) { db.getVodVariants(v.id) }
                                         vodVariants = vars
-                                        val src = db.getSource(v.sourceId) ?: return@launch
-                                        vodInfo = runCatching { XtreamClient.fetchVodInfo(src, v) }.getOrNull()
+                                        val src = withContext(Dispatchers.IO) { db.getSource(v.sourceId) }
+                                        if (src != null) {
+                                            vodInfo = runCatching { XtreamClient.fetchVodInfo(src, v) }.getOrNull()
+                                        }
+                                        if (v.ratingNum <= 0.0) {
+                                            val found = ImdbRepository.fetchImdbRating(v.cleanTitle.ifBlank { v.name }, isSeries = false)
+                                            if (found != null) {
+                                                withContext(Dispatchers.IO) {
+                                                    db.updateVodRatingByCanonicalKey(v.canonicalKey, found.first, found.second)
+                                                }
+                                                selectedVod = selectedVod?.takeIf { it.canonicalKey == v.canonicalKey }?.copy(
+                                                    rating = found.first,
+                                                    ratingNum = found.second,
+                                                )
+                                            }
+                                        }
                                     }
                                 },
                             )
@@ -654,7 +723,7 @@ fun BiIptvApp(
                                     scope.launch {
                                         val (fav, list) = withContext(Dispatchers.IO) {
                                             val f = db.toggleSeriesFavorite(curSeries.id)
-                                            f to db.searchSeries(searchQuery, selectedSeriesGroup, favOnly, groupVariants)
+                                            f to db.searchSeries(searchQuery, selectedSeriesGroup, favOnly, groupVariants, sortByImdb)
                                         }
                                         selectedSeries = curSeries.copy(isFavorite = fav)
                                         seriesList = list
@@ -665,21 +734,44 @@ fun BiIptvApp(
                             SeriesGridSection(
                                 groups = seriesGroups,
                                 selectedGroup = selectedSeriesGroup,
-                                onSelectGroup = { selectedSeriesGroup = it },
+                                onSelectGroup = {
+                                    selectedSeriesGroup = it
+                                    lastOpenedSeriesId = null
+                                    scope.launch { seriesGridState.scrollToItem(0) }
+                                },
                                 items = seriesList,
+                                gridState = seriesGridState,
+                                catListState = seriesCatListState,
+                                restoreFocusId = lastOpenedSeriesId,
+                                onFocusRestored = { lastOpenedSeriesId = null },
                                 onOpenSeries = { s ->
+                                    lastOpenedSeriesId = s.id
                                     selectedSeries = s
                                     seriesDetail = null
                                     seriesVariants = emptyList()
                                     scope.launch {
                                         seriesVariants = withContext(Dispatchers.IO) { db.getSeriesVariants(s.id) }
-                                        val src = db.getSource(s.sourceId) ?: return@launch
-                                        runCatching { XtreamClient.fetchSeriesDetail(src, s) }
-                                            .onSuccess { d ->
-                                                seriesDetail = d
-                                                activeSeason = d.seasons.firstOrNull() ?: 1
+                                        val src = withContext(Dispatchers.IO) { db.getSource(s.sourceId) }
+                                        if (src != null) {
+                                            runCatching { XtreamClient.fetchSeriesDetail(src, s) }
+                                                .onSuccess { d ->
+                                                    seriesDetail = d
+                                                    activeSeason = d.seasons.firstOrNull() ?: 1
+                                                }
+                                                .onFailure { showToast("Dizi detayı alınamadı.") }
+                                        }
+                                        if (s.ratingNum <= 0.0) {
+                                            val found = ImdbRepository.fetchImdbRating(s.cleanTitle.ifBlank { s.name }, isSeries = true)
+                                            if (found != null) {
+                                                withContext(Dispatchers.IO) {
+                                                    db.updateSeriesRatingByCanonicalKey(s.canonicalKey, found.first, found.second)
+                                                }
+                                                selectedSeries = selectedSeries?.takeIf { it.canonicalKey == s.canonicalKey }?.copy(
+                                                    rating = found.first,
+                                                    ratingNum = found.second,
+                                                )
                                             }
-                                            .onFailure { showToast("Dizi detayı alınamadı.") }
+                                        }
                                     }
                                 },
                             )
@@ -723,7 +815,7 @@ fun BiIptvApp(
                                     "vod" -> {
                                         val vId = h.itemKey.toLongOrNull() ?: return@launch
                                         val v = withContext(Dispatchers.IO) {
-                                            db.searchVod("", "", false, false, 2000).find { it.id == vId }
+                                            db.searchVod("", "", false, false, false, 2000).find { it.id == vId }
                                         }
                                         if (v != null) playVod(v, if (h.positionSecs > 15) h.positionSecs else 0.0)
                                     }
@@ -963,14 +1055,27 @@ private fun VodGridSection(
     selectedGroup: String,
     onSelectGroup: (String) -> Unit,
     items: List<IptvVodItem>,
+    gridState: LazyGridState,
+    catListState: LazyListState,
+    restoreFocusId: Long?,
+    onFocusRestored: () -> Unit,
     onOpenVod: (IptvVodItem) -> Unit,
 ) {
+    val restoreFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(restoreFocusId, items.size) {
+        if (restoreFocusId != null && items.any { it.id == restoreFocusId }) {
+            delay(60L)
+            runCatching { restoreFocusRequester.requestFocus() }
+            onFocusRestored()
+        }
+    }
+
     Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(
             modifier = Modifier.width(200.dp).fillMaxHeight().background(BiColors.Surface, RoundedCornerShape(16.dp)).padding(10.dp),
         ) {
             Text("FİLM KATEGORİ (${groups.size})", color = BiColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(6.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(state = catListState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 item { TvButton("Tümü", active = selectedGroup.isEmpty(), onClick = { onSelectGroup("") }, modifier = Modifier.fillMaxWidth()) }
                 items(groups) { g -> TvButton(g, active = selectedGroup == g, onClick = { onSelectGroup(g) }, modifier = Modifier.fillMaxWidth()) }
             }
@@ -983,6 +1088,7 @@ private fun VodGridSection(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 148.dp),
+                state = gridState,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 contentPadding = PaddingValues(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -996,6 +1102,7 @@ private fun VodGridSection(
                         isFavorite = v.isFavorite,
                         badges = v.variantBadges,
                         variantCount = v.variantCount,
+                        modifier = if (v.id == restoreFocusId) Modifier.focusRequester(restoreFocusRequester) else Modifier,
                         onClick = { onOpenVod(v) },
                     )
                 }
@@ -1010,14 +1117,27 @@ private fun SeriesGridSection(
     selectedGroup: String,
     onSelectGroup: (String) -> Unit,
     items: List<IptvSeriesItem>,
+    gridState: LazyGridState,
+    catListState: LazyListState,
+    restoreFocusId: Long?,
+    onFocusRestored: () -> Unit,
     onOpenSeries: (IptvSeriesItem) -> Unit,
 ) {
+    val restoreFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(restoreFocusId, items.size) {
+        if (restoreFocusId != null && items.any { it.id == restoreFocusId }) {
+            delay(60L)
+            runCatching { restoreFocusRequester.requestFocus() }
+            onFocusRestored()
+        }
+    }
+
     Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(
             modifier = Modifier.width(200.dp).fillMaxHeight().background(BiColors.Surface, RoundedCornerShape(16.dp)).padding(10.dp),
         ) {
             Text("DİZİ KATEGORİ (${groups.size})", color = BiColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(6.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(state = catListState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 item { TvButton("Tümü", active = selectedGroup.isEmpty(), onClick = { onSelectGroup("") }, modifier = Modifier.fillMaxWidth()) }
                 items(groups) { g -> TvButton(g, active = selectedGroup == g, onClick = { onSelectGroup(g) }, modifier = Modifier.fillMaxWidth()) }
             }
@@ -1030,6 +1150,7 @@ private fun SeriesGridSection(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 148.dp),
+                state = gridState,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 contentPadding = PaddingValues(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1043,6 +1164,7 @@ private fun SeriesGridSection(
                         isFavorite = s.isFavorite,
                         badges = s.variantBadges,
                         variantCount = s.variantCount,
+                        modifier = if (s.id == restoreFocusId) Modifier.focusRequester(restoreFocusRequester) else Modifier,
                         onClick = { onOpenSeries(s) },
                     )
                 }
@@ -1059,9 +1181,10 @@ private fun PosterCard(
     isFavorite: Boolean,
     badges: List<String>,
     variantCount: Int,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    TvFocusableSurface(onClick = onClick, scaleOnFocus = 1.05f) {
+    TvFocusableSurface(onClick = onClick, modifier = modifier, scaleOnFocus = 1.05f) {
         Column {
             Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(Color(0xFF020617))) {
                 if (posterUrl.isNotBlank()) {
@@ -1141,14 +1264,19 @@ private fun VodDetailSection(
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(vod.cleanTitle.ifBlank { vod.name }, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                val vodRating = vod.rating.ifBlank { info?.rating.orEmpty() }
                 val meta = listOfNotNull(
                     info?.releaseDate?.takeIf { it.isNotBlank() },
                     info?.genre?.takeIf { it.isNotBlank() },
                     info?.duration?.takeIf { it.isNotBlank() },
-                    (info?.rating?.ifBlank { vod.rating })?.takeIf { it.isNotBlank() }?.let { "★ $it" },
                 ).joinToString(" • ")
-                if (meta.isNotBlank()) {
-                    Text(meta, color = BiColors.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (vodRating.isNotBlank()) {
+                        TvBadge("★ IMDb $vodRating", bgColor = BiColors.Amber.copy(alpha = 0.22f), textColor = BiColors.Amber)
+                    }
+                    if (meta.isNotBlank()) {
+                        Text(meta, color = BiColors.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 Text(
                     info?.plot?.ifBlank { "Açıklama sağlanmadı." } ?: "Detaylar yükleniyor...",
@@ -1239,7 +1367,13 @@ private fun SeriesDetailSection(
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(series.cleanTitle.ifBlank { series.name }, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(series.cleanTitle.ifBlank { series.name }, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val sRating = series.rating.ifBlank { detail?.rating.orEmpty() }
+                    if (sRating.isNotBlank()) {
+                        TvBadge("★ IMDb $sRating", bgColor = BiColors.Amber.copy(alpha = 0.22f), textColor = BiColors.Amber)
+                    }
+                }
                 Text(detail?.plot?.ifBlank { series.plot }.orEmpty(), color = BiColors.TextSecondary, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 if (variants.size > 1) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1299,11 +1433,14 @@ private fun HistorySection(
     onClearAll: () -> Unit,
 ) {
     var menuItem by remember { mutableStateOf<WatchHistoryItem?>(null) }
+    var modalReady by remember(menuItem) { mutableStateOf(false) }
     val firstBtnFocus = remember { FocusRequester() }
 
     LaunchedEffect(menuItem) {
         if (menuItem != null) {
-            delay(50L)
+            modalReady = false
+            delay(300L)
+            modalReady = true
             runCatching { firstBtnFocus.requestFocus() }
         }
     }
@@ -1378,7 +1515,8 @@ private fun HistorySection(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xAA020617)),
+                    .background(Color(0xAA020617))
+                    .onPreviewKeyEvent { !modalReady },
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
@@ -1399,25 +1537,27 @@ private fun HistorySection(
                     Text("Ne yapmak istersiniz?", color = BiColors.TextSecondary, fontSize = 12.sp)
                     Spacer(Modifier.height(2.dp))
                     TvButton(
-                        text = "Devam Et",
-                        active = true,
-                        accent = BiColors.Emerald,
-                        leading = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White) },
-                        modifier = Modifier.fillMaxWidth().focusRequester(firstBtnFocus),
-                        onClick = {
-                            menuItem = null
-                            onResume(target)
-                        },
-                    )
-                    TvButton(
                         text = "Listeden Sil",
                         active = true,
                         accent = BiColors.Rose,
                         leading = { Icon(Icons.Default.Delete, contentDescription = null, tint = BiColors.Rose) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(firstBtnFocus),
                         onClick = {
+                            if (!modalReady) return@TvButton
                             menuItem = null
                             onDeleteItem(target)
+                        },
+                    )
+                    TvButton(
+                        text = "Devam Et",
+                        active = true,
+                        accent = BiColors.Emerald,
+                        leading = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White) },
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (!modalReady) return@TvButton
+                            menuItem = null
+                            onResume(target)
                         },
                     )
                     TvButton(
@@ -1425,6 +1565,7 @@ private fun HistorySection(
                         accent = BiColors.Amber,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
+                            if (!modalReady) return@TvButton
                             menuItem = null
                             onClearAll()
                         },
@@ -1432,7 +1573,10 @@ private fun HistorySection(
                     TvButton(
                         text = "İptal",
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = { menuItem = null },
+                        onClick = {
+                            if (!modalReady) return@TvButton
+                            menuItem = null
+                        },
                     )
                 }
             }

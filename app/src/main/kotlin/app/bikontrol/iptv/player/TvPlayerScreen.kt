@@ -6,13 +6,21 @@ import android.view.KeyEvent
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -51,6 +59,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -126,9 +135,16 @@ fun TvPlayerScreen(
     var drawer by remember { mutableStateOf(PlayerDrawer.NONE) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
-    var positionMs by remember { mutableLongStateOf((request.resumeSecs * 1000).toLong()) }
-    var durationMs by remember { mutableLongStateOf(0L) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var positionMs by remember(request.url) { mutableLongStateOf((request.resumeSecs * 1000).toLong()) }
+    var durationMs by remember(request.url) { mutableLongStateOf(0L) }
+    var errorMsg by remember(request.url) { mutableStateOf<String?>(null) }
+
+    // Netflix-style Next Episode auto-advance state
+    var showNextEpOverlay by remember(request.url) { mutableStateOf(false) }
+    var nextEpDismissed by remember(request.url) { mutableStateOf(false) }
+    var nextEpRemainingMs by remember(request.url) { mutableLongStateOf(5000L) }
+    var playbackEnded by remember(request.url) { mutableStateOf(false) }
+    val nextEpFocusRequester = remember { FocusRequester() }
 
     var audioTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
     var textTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
@@ -223,7 +239,13 @@ fun TvPlayerScreen(
                 isBuffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
                     errorMsg = null
+                    playbackEnded = false
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                } else if (state == Player.STATE_ENDED) {
+                    playbackEnded = true
+                    if (onPlayNextEpisode != null && request.nextEpisode != null && !nextEpDismissed) {
+                        showNextEpOverlay = true
+                    }
                 }
             }
 
@@ -292,6 +314,16 @@ fun TvPlayerScreen(
         while (true) {
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            if (onPlayNextEpisode != null &&
+                request.nextEpisode != null &&
+                !nextEpDismissed &&
+                !showNextEpOverlay &&
+                durationMs > 60_000L &&
+                positionMs > 0L &&
+                (durationMs - positionMs) in 1L..15_000L
+            ) {
+                showNextEpOverlay = true
+            }
             tick++
             if (tick % 10 == 0 && request.mediaType != "live" && positionMs > 10_000L) {
                 runCatching {
@@ -313,6 +345,24 @@ fun TvPlayerScreen(
         }
     }
 
+    // Countdown & auto-advance for Netflix-style next episode overlay
+    LaunchedEffect(showNextEpOverlay, request.url) {
+        if (!showNextEpOverlay || onPlayNextEpisode == null || request.nextEpisode == null) return@LaunchedEffect
+        nextEpRemainingMs = 5000L
+        delay(80L)
+        runCatching { nextEpFocusRequester.requestFocus() }
+        while (showNextEpOverlay && nextEpRemainingMs > 0L) {
+            delay(50L)
+            if (isPlaying || playbackEnded) {
+                nextEpRemainingMs = (nextEpRemainingMs - 50L).coerceAtLeast(0L)
+            }
+        }
+        if (showNextEpOverlay && nextEpRemainingMs <= 0L) {
+            showNextEpOverlay = false
+            onPlayNextEpisode()
+        }
+    }
+
     // Auto-hide OSD after 6s when playing and no drawer open
     LaunchedEffect(showOsd, drawer, isPlaying, osdInteractionTick) {
         if (showOsd && drawer == PlayerDrawer.NONE && isPlaying) {
@@ -322,7 +372,10 @@ fun TvPlayerScreen(
     }
 
     // Keep Compose focus alive when OSD hides so remote keys keep working
-    LaunchedEffect(showOsd, drawer) {
+    LaunchedEffect(showOsd, drawer, showNextEpOverlay) {
+        if (showNextEpOverlay && drawer == PlayerDrawer.NONE) {
+            return@LaunchedEffect
+        }
         if (!showOsd && drawer == PlayerDrawer.NONE) {
             runCatching { rootFocusRequester.requestFocus() }
         } else if (showOsd && drawer == PlayerDrawer.NONE) {
@@ -332,12 +385,14 @@ fun TvPlayerScreen(
     }
 
     BackHandler {
-        if (drawer != PlayerDrawer.NONE) {
-            drawer = PlayerDrawer.NONE
-        } else if (showOsd) {
-            showOsd = false
-        } else {
-            onExit()
+        when {
+            drawer != PlayerDrawer.NONE -> drawer = PlayerDrawer.NONE
+            showNextEpOverlay -> {
+                showNextEpOverlay = false
+                nextEpDismissed = true
+            }
+            showOsd -> showOsd = false
+            else -> onExit()
         }
     }
 
@@ -356,6 +411,10 @@ fun TvPlayerScreen(
                     if (ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN && ev.nativeKeyEvent.repeatCount == 0) {
                         when {
                             drawer != PlayerDrawer.NONE -> drawer = PlayerDrawer.NONE
+                            showNextEpOverlay -> {
+                                showNextEpOverlay = false
+                                nextEpDismissed = true
+                            }
                             showOsd -> showOsd = false
                             else -> onExit()
                         }
@@ -363,6 +422,18 @@ fun TvPlayerScreen(
                     return@onPreviewKeyEvent true
                 }
                 if (ev.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                if (showNextEpOverlay && drawer == PlayerDrawer.NONE && (
+                        code == KeyEvent.KEYCODE_DPAD_CENTER ||
+                        code == KeyEvent.KEYCODE_ENTER ||
+                        code == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+                        code == KeyEvent.KEYCODE_DPAD_LEFT ||
+                        code == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                        code == KeyEvent.KEYCODE_DPAD_UP ||
+                        code == KeyEvent.KEYCODE_DPAD_DOWN
+                    )
+                ) {
+                    return@onPreviewKeyEvent false
+                }
                 osdInteractionTick++
                 when (code) {
                     KeyEvent.KEYCODE_DPAD_CENTER,
@@ -823,6 +894,115 @@ fun TvPlayerScreen(
                             text = "Senkron",
                             active = drawer == PlayerDrawer.SUB_STYLE,
                             onClick = { drawer = if (drawer == PlayerDrawer.SUB_STYLE) PlayerDrawer.NONE else PlayerDrawer.SUB_STYLE },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Netflix-style 5s animated Next Episode overlay
+        val nextEp = request.nextEpisode
+        AnimatedVisibility(
+            visible = showNextEpOverlay && nextEp != null && onPlayNextEpisode != null && drawer == PlayerDrawer.NONE,
+            enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 2 }),
+            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 2 }),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 28.dp, bottom = if (showOsd) 148.dp else 28.dp),
+        ) {
+            if (nextEp != null && onPlayNextEpisode != null) {
+                val secsLeft = ((nextEpRemainingMs + 999L) / 1000L).coerceAtLeast(1L)
+                val fillFraction = (1f - (nextEpRemainingMs / 5000f)).coerceIn(0f, 1f)
+                Column(
+                    modifier = Modifier
+                        .width(380.dp)
+                        .background(Color(0xEE0B1220), RoundedCornerShape(18.dp))
+                        .border(BorderStroke(1.5.dp, BiColors.Emerald.copy(alpha = 0.65f)), RoundedCornerShape(18.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "SONRAKİ BÖLÜM",
+                            color = BiColors.Emerald,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        TvBadge(
+                            text = "$secsLeft sn",
+                            bgColor = BiColors.Amber.copy(alpha = 0.22f),
+                            textColor = BiColors.Amber,
+                        )
+                    }
+                    Text(
+                        text = "S${nextEp.season}B${nextEp.episodeNum} • ${nextEp.title}",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        TvFocusableSurface(
+                            onClick = {
+                                showNextEpOverlay = false
+                                onPlayNextEpisode()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .focusRequester(nextEpFocusRequester),
+                            containerColor = Color(0xFF1E293B),
+                            focusedContainerColor = Color(0xFF1E293B),
+                            borderColor = BiColors.Emerald.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(12.dp),
+                            scaleOnFocus = 1.03f,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF1E293B)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(fraction = fillFraction)
+                                        .background(BiColors.Emerald),
+                                )
+                                Row(
+                                    modifier = Modifier.align(Alignment.Center),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.SkipNext,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                    )
+                                    Text(
+                                        text = "Şimdi İzle",
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                }
+                            }
+                        }
+                        TvButton(
+                            text = "İptal",
+                            onClick = {
+                                showNextEpOverlay = false
+                                nextEpDismissed = true
+                            },
                         )
                     }
                 }

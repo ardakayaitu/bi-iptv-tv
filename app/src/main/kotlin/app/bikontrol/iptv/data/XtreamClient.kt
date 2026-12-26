@@ -159,6 +159,19 @@ object XtreamClient {
         return out
     }
 
+    private fun parseRatingScore(ratingStr: String, rating5BasedStr: String): Pair<String, Double> {
+        val raw10 = ratingStr.trim().replace(',', '.').toDoubleOrNull()
+        if (raw10 != null && raw10 in 0.1..10.0) {
+            return ("%.1f".format(java.util.Locale.US, raw10)) to raw10
+        }
+        val raw5 = rating5BasedStr.trim().replace(',', '.').toDoubleOrNull()
+        if (raw5 != null && raw5 in 0.1..5.0) {
+            val scaled = raw5 * 2.0
+            return ("%.1f".format(java.util.Locale.US, scaled)) to scaled
+        }
+        return "" to 0.0
+    }
+
     private fun parseVodStreams(sourceId: String, cats: Map<String, String>, jsonStr: String): List<IptvVodItem> {
         val arr = runCatching { JSONArray(jsonStr) }.getOrNull() ?: return emptyList()
         val out = ArrayList<IptvVodItem>(arr.length())
@@ -170,6 +183,7 @@ object XtreamClient {
             val cid = optStr(o, "category_id")
             val ext = optStr(o, "container_extension").trimStart('.').ifEmpty { "mp4" }
             val tmdb = MediaVariantUtils.sanitizeTmdbId(optStr(o, "tmdb", "tmdb_id"))
+            val (ratingTxt, ratingNum) = parseRatingScore(optStr(o, "rating"), optStr(o, "rating_5based"))
             out += IptvVodItem(
                 sourceId = sourceId,
                 streamId = sid,
@@ -177,7 +191,8 @@ object XtreamClient {
                 groupName = cats[cid].orEmpty(),
                 posterUrl = optStr(o, "stream_icon"),
                 containerExtension = ext,
-                rating = optStr(o, "rating"),
+                rating = ratingTxt,
+                ratingNum = ratingNum,
                 tmdbId = tmdb,
             )
         }
@@ -194,6 +209,7 @@ object XtreamClient {
             if (sid.isEmpty() || name.isEmpty()) continue
             val cid = optStr(o, "category_id")
             val tmdb = MediaVariantUtils.sanitizeTmdbId(optStr(o, "tmdb", "tmdb_id"))
+            val (ratingTxt, ratingNum) = parseRatingScore(optStr(o, "rating"), optStr(o, "rating_5based"))
             out += IptvSeriesItem(
                 sourceId = sourceId,
                 seriesId = sid,
@@ -201,7 +217,8 @@ object XtreamClient {
                 groupName = cats[cid].orEmpty(),
                 coverUrl = optStr(o, "cover"),
                 plot = optStr(o, "plot"),
-                rating = optStr(o, "rating"),
+                rating = ratingTxt,
+                ratingNum = ratingNum,
                 releaseDate = optStr(o, "releaseDate", "release_date"),
                 tmdbId = tmdb,
             )

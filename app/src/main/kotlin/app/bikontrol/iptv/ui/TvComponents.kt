@@ -120,7 +120,6 @@ fun TvFocusableSurface(
                 if (!it.isFocused) {
                     holdJob?.cancel()
                     holdJob = null
-                    longPressFired = false
                 }
             }
             .then(keyModifier)
