@@ -1,0 +1,799 @@
+package app.bikontrol.iptv.player
+
+import android.net.Uri
+import android.util.TypedValue
+import android.view.KeyEvent
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.PlayerView
+import app.bikontrol.iptv.data.AppPrefs
+import app.bikontrol.iptv.data.IptvDatabase
+import app.bikontrol.iptv.data.PlaybackRequest
+import app.bikontrol.iptv.data.SubtitleRepository
+import app.bikontrol.iptv.data.SubtitleSearchResult
+import app.bikontrol.iptv.data.WatchHistoryItem
+import app.bikontrol.iptv.data.XtreamClient
+import app.bikontrol.iptv.ui.BiColors
+import app.bikontrol.iptv.ui.TvBadge
+import app.bikontrol.iptv.ui.TvButton
+import app.bikontrol.iptv.ui.TvFocusableSurface
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private enum class PlayerDrawer { NONE, AUDIO, SUBTITLES, ONLINE_SUB, SUB_STYLE }
+
+private data class TrackOption(
+    val label: String,
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val selected: Boolean,
+)
+
+private fun formatMs(ms: Long): String {
+    if (ms <= 0L) return "00:00"
+    val totalSec = ms / 1000L
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+fun TvPlayerScreen(
+    request: PlaybackRequest,
+    db: IptvDatabase,
+    prefs: AppPrefs,
+    onExit: () -> Unit,
+    onPlayNextEpisode: (() -> Unit)? = null,
+    onToast: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var showOsd by remember { mutableStateOf(true) }
+    var drawer by remember { mutableStateOf(PlayerDrawer.NONE) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var positionMs by remember { mutableLongStateOf((request.resumeSecs * 1000).toLong()) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    var audioTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
+    var textTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
+    var currentTracks by remember { mutableStateOf<Tracks>(Tracks.EMPTY) }
+
+    // External subtitle state (Stremio / Subdl)
+    var activeSubRawText by remember { mutableStateOf<String?>(null) }
+    var activeSubLabel by remember { mutableStateOf<String?>(null) }
+    var subDelaySecs by remember { mutableDoubleStateOf(0.0) }
+    var subScale by remember { mutableFloatStateOf(prefs.subScale) }
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+
+    // Online subtitle search state
+    var subQuery by remember(request.itemKey) { mutableStateOf(request.searchTitle) }
+    var subLang by remember { mutableStateOf("tr") }
+    var subResults by remember { mutableStateOf<List<SubtitleSearchResult>>(emptyList()) }
+    var subSearching by remember { mutableStateOf(false) }
+    var subLoadingId by remember { mutableStateOf<String?>(null) }
+
+    val exoPlayer = remember(request.url) {
+        val dsFactory = OkHttpDataSource.Factory(XtreamClient.httpClient)
+            .setUserAgent("BiIPTV-TV/1.0")
+        val mediaSourceFactory = DefaultMediaSourceFactory(dsFactory)
+
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build().apply {
+                val audioLangs = prefs.preferredAudioLangs.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
+                val subLangs = prefs.preferredSubLangs.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
+                trackSelectionParameters = trackSelectionParameters.buildUpon().apply {
+                    if (audioLangs.isNotEmpty()) setPreferredAudioLanguages(*audioLangs)
+                    if (subLangs.isNotEmpty()) setPreferredTextLanguages(*subLangs)
+                }.build()
+
+                setMediaItem(MediaItem.fromUri(request.url))
+                if (request.resumeSecs > 10.0) {
+                    seekTo((request.resumeSecs * 1000.0).toLong())
+                }
+                prepare()
+                playWhenReady = true
+            }
+    }
+
+    fun applyExternalSubtitle(rawSrt: String, label: String, delay: Double) {
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val cachedFile = SubtitleRepository.writeCachedSrt(context, rawSrt, delay)
+        val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(cachedFile))
+            .setMimeType(MimeTypes.APPLICATION_SUBRIP)
+            .setLanguage("tr")
+            .setLabel(label)
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED)
+            .build()
+        val mediaItem = MediaItem.Builder()
+            .setUri(request.url)
+            .setSubtitleConfigurations(listOf(subConfig))
+            .build()
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .build()
+        exoPlayer.setMediaItem(mediaItem, pos)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    fun updateCaptionStyle(pv: PlayerView?, scale: Float) {
+        pv?.subtitleView?.apply {
+            setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, 20f * scale)
+            setStyle(
+                CaptionStyleCompat(
+                    android.graphics.Color.WHITE,
+                    android.graphics.Color.argb(145, 0, 0, 0),
+                    android.graphics.Color.TRANSPARENT,
+                    CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                    android.graphics.Color.BLACK,
+                    null,
+                )
+            )
+        }
+    }
+
+    LaunchedEffect(subScale, playerViewRef) {
+        updateCaptionStyle(playerViewRef, subScale)
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                isBuffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_READY) {
+                    errorMsg = null
+                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                isBuffering = false
+                errorMsg = "Yayın açılamadı: ${error.errorCodeName}"
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                currentTracks = tracks
+                val aList = mutableListOf<TrackOption>()
+                val tList = mutableListOf<TrackOption>()
+                tracks.groups.forEachIndexed { gIdx, group ->
+                    if (group.type == C.TRACK_TYPE_AUDIO) {
+                        for (tIdx in 0 until group.length) {
+                            val fmt = group.getTrackFormat(tIdx)
+                            val lbl = listOfNotNull(
+                                fmt.label?.takeIf { it.isNotBlank() },
+                                fmt.language?.uppercase()?.takeIf { it.isNotBlank() },
+                            ).joinToString(" • ").ifEmpty { "Ses #${aList.size + 1}" }
+                            aList += TrackOption(lbl, gIdx, tIdx, group.isTrackSelected(tIdx))
+                        }
+                    } else if (group.type == C.TRACK_TYPE_TEXT) {
+                        for (tIdx in 0 until group.length) {
+                            val fmt = group.getTrackFormat(tIdx)
+                            val lbl = listOfNotNull(
+                                fmt.label?.takeIf { it.isNotBlank() },
+                                fmt.language?.uppercase()?.takeIf { it.isNotBlank() },
+                            ).joinToString(" • ").ifEmpty { "Altyazı #${tList.size + 1}" }
+                            tList += TrackOption(lbl, gIdx, tIdx, group.isTrackSelected(tIdx))
+                        }
+                    }
+                }
+                audioTracks = aList
+                textTracks = tList
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L) / 1000.0
+            val dur = exoPlayer.duration.coerceAtLeast(0L) / 1000.0
+            if (request.mediaType != "live" && pos > 5.0) {
+                runCatching {
+                    db.upsertHistory(
+                        WatchHistoryItem(
+                            sourceId = request.sourceId,
+                            mediaType = request.mediaType,
+                            itemKey = request.itemKey,
+                            title = request.title,
+                            subtitle = request.subtitle,
+                            posterUrl = request.posterUrl,
+                            positionSecs = pos,
+                            durationSecs = dur,
+                        )
+                    )
+                }
+            }
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    // Periodic progress & watch history tick
+    LaunchedEffect(exoPlayer) {
+        var tick = 0
+        while (true) {
+            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            tick++
+            if (tick % 10 == 0 && request.mediaType != "live" && positionMs > 10_000L) {
+                runCatching {
+                    db.upsertHistory(
+                        WatchHistoryItem(
+                            sourceId = request.sourceId,
+                            mediaType = request.mediaType,
+                            itemKey = request.itemKey,
+                            title = request.title,
+                            subtitle = request.subtitle,
+                            posterUrl = request.posterUrl,
+                            positionSecs = positionMs / 1000.0,
+                            durationSecs = durationMs / 1000.0,
+                        )
+                    )
+                }
+            }
+            delay(1000L)
+        }
+    }
+
+    // Auto-hide OSD after 6s when playing and no drawer open
+    LaunchedEffect(showOsd, drawer, isPlaying) {
+        if (showOsd && drawer == PlayerDrawer.NONE && isPlaying) {
+            delay(6000L)
+            showOsd = false
+        }
+    }
+
+    BackHandler {
+        if (drawer != PlayerDrawer.NONE) {
+            drawer = PlayerDrawer.NONE
+        } else if (showOsd) {
+            showOsd = false
+        } else {
+            onExit()
+        }
+    }
+
+    val isVod = request.mediaType != "live" && durationMs > 1000L
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .onPreviewKeyEvent { ev ->
+                if (ev.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                when (ev.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        if (!showOsd && drawer == PlayerDrawer.NONE) {
+                            showOsd = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (!showOsd && drawer == PlayerDrawer.NONE && isVod) {
+                            exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                            showOsd = true
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (!showOsd && drawer == PlayerDrawer.NONE && isVod) {
+                            exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs))
+                            showOsd = true
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        showOsd = true
+                        true
+                    }
+                    KeyEvent.KEYCODE_MENU -> {
+                        showOsd = true
+                        drawer = if (drawer == PlayerDrawer.NONE) PlayerDrawer.ONLINE_SUB else PlayerDrawer.NONE
+                        true
+                    }
+                    else -> false
+                }
+            },
+    ) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = false
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    updateCaptionStyle(this, subScale)
+                    playerViewRef = this
+                }
+            },
+        )
+
+        if (isBuffering) {
+            CircularProgressIndicator(
+                color = BiColors.Cyan,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+
+        if (errorMsg != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(Color(0xE60F172A), RoundedCornerShape(20.dp))
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(errorMsg!!, color = BiColors.Rose, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                TvButton("Geri Dön", onClick = onExit, accent = BiColors.Rose)
+            }
+        }
+
+        // OSD Overlay
+        if (showOsd || drawer != PlayerDrawer.NONE) {
+            // Top bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Brush.verticalGradient(listOf(Color(0xCC020617), Color.Transparent)))
+                    .padding(horizontal = 28.dp, vertical = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    TvButton(
+                        text = "Çıkış",
+                        onClick = onExit,
+                        leading = { Icon(Icons.Default.ArrowBack, contentDescription = null, tint = Color.White) },
+                    )
+                    if (request.mediaType == "live") {
+                        TvBadge("CANLI", bgColor = BiColors.Rose, textColor = Color.White)
+                    }
+                    Text(
+                        text = request.title,
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (onPlayNextEpisode != null) {
+                    TvButton(
+                        text = "Sonraki Bölüm",
+                        onClick = onPlayNextEpisode,
+                        accent = BiColors.Emerald,
+                        leading = { Icon(Icons.Default.SkipNext, contentDescription = null, tint = BiColors.Emerald) },
+                    )
+                }
+            }
+
+            // Bottom control bar + Drawer
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE020617))))
+                    .padding(horizontal = 28.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Drawers
+                when (drawer) {
+                    PlayerDrawer.AUDIO -> {
+                        DrawerPanel(title = "Ses Kanalı Seç") {
+                            if (audioTracks.isEmpty()) {
+                                Text("Ek ses kanalı bulunamadı.", color = BiColors.TextSecondary, fontSize = 12.sp)
+                            } else {
+                                LazyColumn(modifier = Modifier.height(160.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(audioTracks) { tr ->
+                                        TvButton(
+                                            text = if (tr.selected) "✓ ${tr.label}" else tr.label,
+                                            active = tr.selected,
+                                            onClick = {
+                                                val grp = currentTracks.groups.getOrNull(tr.groupIndex)
+                                                if (grp != null) {
+                                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                                        .buildUpon()
+                                                        .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, tr.trackIndex))
+                                                        .build()
+                                                }
+                                                drawer = PlayerDrawer.NONE
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    PlayerDrawer.SUBTITLES -> {
+                        DrawerPanel(title = "Gömülü Altyazılar") {
+                            LazyColumn(modifier = Modifier.height(170.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                item {
+                                    TvButton(
+                                        text = "Altyazıyı Kapat",
+                                        accent = BiColors.Rose,
+                                        onClick = {
+                                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                                .buildUpon()
+                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                                .build()
+                                            drawer = PlayerDrawer.NONE
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                items(textTracks) { tr ->
+                                    TvButton(
+                                        text = if (tr.selected) "✓ ${tr.label}" else tr.label,
+                                        active = tr.selected,
+                                        accent = BiColors.Emerald,
+                                        onClick = {
+                                            val grp = currentTracks.groups.getOrNull(tr.groupIndex)
+                                            if (grp != null) {
+                                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                                    .buildUpon()
+                                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                                    .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, tr.trackIndex))
+                                                    .build()
+                                            }
+                                            drawer = PlayerDrawer.NONE
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    PlayerDrawer.ONLINE_SUB -> {
+                        DrawerPanel(title = "Online Altyazı (Stremio Ücretsiz${if (prefs.subdlApiKey.isNotBlank()) " + Subdl" else ""})") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = subQuery,
+                                    onValueChange = { subQuery = it },
+                                    singleLine = true,
+                                    placeholder = { Text("Film/dizi adı...") },
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White,
+                                        focusedBorderColor = BiColors.Cyan,
+                                        unfocusedBorderColor = BiColors.Border,
+                                        focusedContainerColor = BiColors.Bg,
+                                        unfocusedContainerColor = BiColors.Bg,
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TvButton(
+                                    text = if (subLang == "tr") "TR" else if (subLang == "tr,en") "TR+EN" else "EN",
+                                    onClick = { subLang = when (subLang) { "tr" -> "tr,en"; "tr,en" -> "en"; else -> "tr" } },
+                                )
+                                TvButton(
+                                    text = if (subSearching) "Aranıyor..." else "Ara",
+                                    accent = BiColors.Emerald,
+                                    active = true,
+                                    leading = { Icon(Icons.Default.Search, contentDescription = null, tint = Color.White) },
+                                    onClick = {
+                                        if (subSearching || subQuery.isBlank()) return@TvButton
+                                        subSearching = true
+                                        scope.launch {
+                                            val list = SubtitleRepository.search(
+                                                query = subQuery,
+                                                languages = subLang,
+                                                isSeries = request.mediaType == "series",
+                                                season = request.season,
+                                                episode = request.episode,
+                                                subdlApiKey = prefs.subdlApiKey,
+                                            )
+                                            subResults = list
+                                            subSearching = false
+                                            if (list.isEmpty()) onToast("Altyazı bulunamadı.")
+                                        }
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            if (subResults.isNotEmpty()) {
+                                LazyColumn(modifier = Modifier.height(175.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(subResults, key = { it.id }) { item ->
+                                        TvFocusableSurface(
+                                            onClick = {
+                                                if (subLoadingId != null) return@TvFocusableSurface
+                                                subLoadingId = item.id
+                                                scope.launch {
+                                                    runCatching {
+                                                        val raw = SubtitleRepository.downloadSubtitleText(item)
+                                                        activeSubRawText = raw
+                                                        activeSubLabel = "${item.language.uppercase()} • ${item.provider}"
+                                                        subDelaySecs = 0.0
+                                                        applyExternalSubtitle(raw, activeSubLabel!!, 0.0)
+                                                        drawer = PlayerDrawer.NONE
+                                                        onToast("Altyazı yüklendi: ${item.releaseName}")
+                                                    }.onFailure {
+                                                        onToast("Altyazı indirilemedi: ${it.message}")
+                                                    }
+                                                    subLoadingId = null
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            containerColor = BiColors.Bg,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                TvBadge(item.provider.uppercase(), textColor = BiColors.Cyan)
+                                                TvBadge(
+                                                    item.language.uppercase(),
+                                                    textColor = if (item.language.startsWith("tr")) BiColors.Emerald else Color.LightGray,
+                                                )
+                                                Text(
+                                                    text = item.releaseName,
+                                                    color = Color.White,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                Text(
+                                                    text = if (subLoadingId == item.id) "Yükleniyor..." else "Yükle",
+                                                    color = BiColors.Emerald,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    PlayerDrawer.SUB_STYLE -> {
+                        DrawerPanel(title = "Altyazı Senkron & Boyut") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Gecikme:", color = BiColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.width(76.dp))
+                                listOf(-0.5, -0.1, 0.0, 0.1, 0.5).forEach { delta ->
+                                    TvButton(
+                                        text = when {
+                                            delta == 0.0 -> "0.0s (${"%.1f".format(subDelaySecs)})"
+                                            delta > 0 -> "+${delta}s"
+                                            else -> "${delta}s"
+                                        },
+                                        onClick = {
+                                            val raw = activeSubRawText
+                                            if (raw == null) {
+                                                onToast("Önce Online Altyazı yükleyin.")
+                                                return@TvButton
+                                            }
+                                            val next = if (delta == 0.0) 0.0 else (subDelaySecs + delta).coerceIn(-30.0, 30.0)
+                                            subDelaySecs = next
+                                            applyExternalSubtitle(raw, activeSubLabel ?: "TR", next)
+                                        },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Boyut:", color = BiColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.width(76.dp))
+                                listOf(0.8f, 1.0f, 1.2f, 1.4f, 1.6f).forEach { sc ->
+                                    TvButton(
+                                        text = "%${(sc * 100).toInt()}",
+                                        active = kotlin.math.abs(subScale - sc) < 0.05f,
+                                        accent = BiColors.Emerald,
+                                        onClick = {
+                                            subScale = sc
+                                            db.savePrefs(prefs.copy(subScale = sc))
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    PlayerDrawer.NONE -> Unit
+                }
+
+                // Seek progress bar for VOD/Series
+                if (isVod) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(formatMs(positionMs), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        LinearProgressIndicator(
+                            progress = { (positionMs.toFloat() / durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(6.dp),
+                            color = BiColors.Emerald,
+                            trackColor = Color(0x66334155),
+                        )
+                        Text(formatMs(durationMs), color = BiColors.TextSecondary, fontSize = 12.sp)
+                    }
+                }
+
+                // Action buttons row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TvButton(
+                        text = if (isPlaying) "Duraklat" else "Oynat",
+                        active = true,
+                        accent = BiColors.Emerald,
+                        leading = {
+                            Icon(
+                                if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                            )
+                        },
+                        onClick = {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        },
+                    )
+                    if (isVod) {
+                        TvButton(
+                            text = "-10sn",
+                            leading = { Icon(Icons.Default.Replay10, contentDescription = null, tint = Color.White) },
+                            onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                        )
+                        TvButton(
+                            text = "+10sn",
+                            leading = { Icon(Icons.Default.Forward10, contentDescription = null, tint = Color.White) },
+                            onClick = { exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs)) },
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TvButton(
+                        text = "Ses",
+                        active = drawer == PlayerDrawer.AUDIO,
+                        leading = { Icon(Icons.Default.Audiotrack, contentDescription = null, tint = BiColors.Cyan) },
+                        onClick = { drawer = if (drawer == PlayerDrawer.AUDIO) PlayerDrawer.NONE else PlayerDrawer.AUDIO },
+                    )
+                    TvButton(
+                        text = "Altyazı",
+                        active = drawer == PlayerDrawer.SUBTITLES,
+                        leading = { Icon(Icons.Default.Subtitles, contentDescription = null, tint = BiColors.Cyan) },
+                        onClick = { drawer = if (drawer == PlayerDrawer.SUBTITLES) PlayerDrawer.NONE else PlayerDrawer.SUBTITLES },
+                    )
+                    if (request.mediaType != "live") {
+                        TvButton(
+                            text = "TR Altyazı Ara",
+                            active = drawer == PlayerDrawer.ONLINE_SUB,
+                            accent = BiColors.Emerald,
+                            leading = { Icon(Icons.Default.Search, contentDescription = null, tint = BiColors.Emerald) },
+                            onClick = { drawer = if (drawer == PlayerDrawer.ONLINE_SUB) PlayerDrawer.NONE else PlayerDrawer.ONLINE_SUB },
+                        )
+                        TvButton(
+                            text = "Senkron",
+                            active = drawer == PlayerDrawer.SUB_STYLE,
+                            onClick = { drawer = if (drawer == PlayerDrawer.SUB_STYLE) PlayerDrawer.NONE else PlayerDrawer.SUB_STYLE },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerPanel(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xF00F172A), RoundedCornerShape(18.dp))
+            .padding(16.dp),
+    ) {
+        Text(
+            text = title,
+            color = BiColors.Cyan,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.ExtraBold,
+            modifier = Modifier.padding(bottom = 10.dp),
+        )
+        content()
+    }
+}

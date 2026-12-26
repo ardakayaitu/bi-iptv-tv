@@ -1,0 +1,39 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <!-- Dark background -->
+    <path
+        android:fillColor="#080C14"
+        android:pathData="M0,0h320v180h-320z" />
+    <!-- Subtle diagonal accent -->
+    <path
+        android:fillColor="#0F1B2E"
+        android:pathData="M0,115 L320,55 L320,180 L0,180 Z" />
+    <!-- Glowing top bar accent -->
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M0,0h320v4h-320z" />
+    <!-- Stylized TV icon box -->
+    <path
+        android:fillColor="#0E2A3A"
+        android:strokeColor="#22D3EE"
+        android:strokeWidth="3.5"
+        android:pathData="M98,52 h124 a14,14 0 0 1 14,14 v48 a14,14 0 0 1 -14,14 h-124 a14,14 0 0 1 -14,-14 v-48 a14,14 0 0 1 14,-14 z" />
+    <!-- Play triangle inside TV -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M148,72 L182,90 L148,108 Z" />
+    <!-- TV stand -->
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M132,134 h56 a3,3 0 0 1 0,6 h-56 a3,3 0 0 1 0,-6 z" />
+    <!-- Accent dots -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M98,154 a4,4 0 1 0 8,0 a4,4 0 1 0 -8,0" />
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M114,154 a4,4 0 1 0 8,0 a4,4 0 1 0 -8,0" />
+</vector>
