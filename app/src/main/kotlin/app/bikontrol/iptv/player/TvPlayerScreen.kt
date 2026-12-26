@@ -350,14 +350,25 @@ fun TvPlayerScreen(
             .focusRequester(rootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { ev ->
+                val code = ev.nativeKeyEvent.keyCode
+                // Handle Back / Escape immediately on first press (and swallow ACTION_UP so BackHandler doesn't double-fire)
+                if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
+                    if (ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN && ev.nativeKeyEvent.repeatCount == 0) {
+                        when {
+                            drawer != PlayerDrawer.NONE -> drawer = PlayerDrawer.NONE
+                            showOsd -> showOsd = false
+                            else -> onExit()
+                        }
+                    }
+                    return@onPreviewKeyEvent true
+                }
                 if (ev.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                 osdInteractionTick++
-                when (ev.nativeKeyEvent.keyCode) {
+                when (code) {
                     KeyEvent.KEYCODE_DPAD_CENTER,
                     KeyEvent.KEYCODE_ENTER,
                     KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                         if (!showOsd && drawer == PlayerDrawer.NONE) {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                             showOsd = true
                             true
                         } else {
