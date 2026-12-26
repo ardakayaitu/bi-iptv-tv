@@ -1357,16 +1357,16 @@ private fun SettingsAndQrSection(
         // Left: QR Setup
         Column(
             modifier = Modifier
-                .width(300.dp)
+                .width(260.dp)
                 .fillMaxHeight()
                 .background(BiColors.Surface, RoundedCornerShape(20.dp))
-                .padding(20.dp),
+                .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.QrCode2, contentDescription = null, tint = BiColors.Cyan)
-                Text("Telefonla Hızlı Kurulum", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Telefonla Hızlı Kurulum", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
             }
             Text(
                 "Kumandayla şifre yazmamak için telefonunuzu aynı Wi-Fi ağına bağlayın ve QR kodu okutun:",
@@ -1376,9 +1376,9 @@ private fun SettingsAndQrSection(
             Box(
                 modifier = Modifier
                     .background(Color.White, RoundedCornerShape(16.dp))
-                    .padding(10.dp),
+                    .padding(8.dp),
             ) {
-                Image(bitmap = qrBitmap, contentDescription = "QR Setup", modifier = Modifier.size(180.dp))
+                Image(bitmap = qrBitmap, contentDescription = "QR Setup", modifier = Modifier.size(156.dp))
             }
             Text(qrUrl, color = BiColors.Emerald, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
             Text("Stremio Türkçe altyazı ücretsiz & anahtarsız aktiftir.", color = BiColors.TextMuted, fontSize = 10.sp)
@@ -1394,33 +1394,16 @@ private fun SettingsAndQrSection(
         ) {
             // Self-Update Card
             Column(
-                modifier = Modifier.fillMaxWidth().background(BiColors.Surface, RoundedCornerShape(20.dp)).padding(18.dp),
+                modifier = Modifier.fillMaxWidth().background(BiColors.Surface, RoundedCornerShape(20.dp)).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = BiColors.Cyan)
-                        Text("Uygulama Güncellemesi", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-                        TvBadge("v$currentVersion", textColor = BiColors.Cyan)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TvButton(
-                            text = if (checkingUpdate) "Kontrol..." else "Güncellemeleri Kontrol Et",
-                            onClick = onCheckUpdate,
-                        )
-                        if (updateInfo?.available == true && updateInfo.latestVersion != null && updateInfo.downloadUrl != null) {
-                            TvButton(
-                                text = if (downloadingUpdate) "İndiriliyor..." else "v${updateInfo.latestVersion} İndir ve Kur",
-                                active = true,
-                                accent = BiColors.Emerald,
-                                onClick = onInstallUpdate,
-                            )
-                        }
-                    }
+                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = BiColors.Cyan)
+                    Text("Uygulama Güncellemesi", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                    TvBadge("v$currentVersion", textColor = BiColors.Cyan)
                 }
                 if (updateInfo?.available == true && !updateInfo.notes.isNullOrBlank()) {
                     Text(
@@ -1431,6 +1414,24 @@ private fun SettingsAndQrSection(
                             .fillMaxWidth()
                             .background(BiColors.Bg, RoundedCornerShape(10.dp))
                             .padding(10.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (updateInfo?.available == true && updateInfo.latestVersion != null && updateInfo.downloadUrl != null) {
+                        TvButton(
+                            text = if (downloadingUpdate) "İndiriliyor..." else "v${updateInfo.latestVersion} İndir ve Kur",
+                            active = true,
+                            accent = BiColors.Emerald,
+                            onClick = onInstallUpdate,
+                        )
+                    }
+                    TvButton(
+                        text = if (checkingUpdate) "Kontrol..." else "Kontrol Et",
+                        onClick = onCheckUpdate,
                     )
                 }
                 if (downloadingUpdate) {
