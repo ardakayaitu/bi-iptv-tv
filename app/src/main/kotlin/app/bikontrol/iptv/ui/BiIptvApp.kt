@@ -59,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -686,6 +688,23 @@ fun BiIptvApp(
 
                     TvTab.HISTORY -> HistorySection(
                         items = history,
+                        onDeleteItem = { h ->
+                            scope.launch {
+                                val updated = withContext(Dispatchers.IO) {
+                                    db.deleteHistoryItem(h.mediaType, h.itemKey)
+                                    db.listHistory(40)
+                                }
+                                history = updated
+                                showToast("Geçmişten silindi.")
+                            }
+                        },
+                        onClearAll = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { db.clearHistory() }
+                                history = emptyList()
+                                showToast("İzleme geçmişi temizlendi.")
+                            }
+                        },
                         onResume = { h ->
                             scope.launch {
                                 val src = withContext(Dispatchers.IO) { db.getSource(h.sourceId) }
@@ -1276,50 +1295,145 @@ private fun SeriesDetailSection(
 private fun HistorySection(
     items: List<WatchHistoryItem>,
     onResume: (WatchHistoryItem) -> Unit,
+    onDeleteItem: (WatchHistoryItem) -> Unit,
+    onClearAll: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Son İzlenenler (Kaldığın Yerden Devam)", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-        if (items.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Henüz izleme geçmişi yok.", color = BiColors.TextSecondary)
+    var menuItem by remember { mutableStateOf<WatchHistoryItem?>(null) }
+    val firstBtnFocus = remember { FocusRequester() }
+
+    LaunchedEffect(menuItem) {
+        if (menuItem != null) {
+            delay(50L)
+            runCatching { firstBtnFocus.requestFocus() }
+        }
+    }
+
+    BackHandler(enabled = menuItem != null) {
+        menuItem = null
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Son İzlenenler (Kaldığın Yerden Devam)", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    "Devam etmek için OK • Seçenekler / silmek için OK tuşuna basılı tutun",
+                    color = BiColors.TextMuted,
+                    fontSize = 11.sp,
+                )
             }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 240.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(items, key = { "${it.mediaType}:${it.itemKey}" }) { h ->
-                    val pct = if (h.durationSecs > 10) (h.positionSecs / h.durationSecs).toFloat().coerceIn(0f, 1f) else 0f
-                    TvFocusableSurface(onClick = { onResume(h) }, containerColor = BiColors.Surface) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (h.posterUrl.isNotBlank()) {
-                                    AsyncImage(
-                                        model = h.posterUrl,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.size(48.dp, 68.dp).clip(RoundedCornerShape(8.dp)),
+            if (items.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Henüz izleme geçmişi yok.", color = BiColors.TextSecondary)
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 240.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(items, key = { "${it.mediaType}:${it.itemKey}" }) { h ->
+                        val pct = if (h.durationSecs > 10) (h.positionSecs / h.durationSecs).toFloat().coerceIn(0f, 1f) else 0f
+                        TvFocusableSurface(
+                            onClick = { onResume(h) },
+                            onLongClick = { menuItem = h },
+                            containerColor = BiColors.Surface,
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (h.posterUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = h.posterUrl,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.size(48.dp, 68.dp).clip(RoundedCornerShape(8.dp)),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        TvBadge(
+                                            when (h.mediaType) { "vod" -> "FİLM"; "series" -> "DİZİ"; else -> "CANLI" },
+                                            textColor = BiColors.Emerald,
+                                        )
+                                        Text(h.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                if (pct > 0f) {
+                                    LinearProgressIndicator(
+                                        progress = { pct },
+                                        modifier = Modifier.fillMaxWidth().height(4.dp),
+                                        color = BiColors.Emerald,
+                                        trackColor = BiColors.Border,
                                     )
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    TvBadge(
-                                        when (h.mediaType) { "vod" -> "FİLM"; "series" -> "DİZİ"; else -> "CANLI" },
-                                        textColor = BiColors.Emerald,
-                                    )
-                                    Text(h.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            if (pct > 0f) {
-                                LinearProgressIndicator(
-                                    progress = { pct },
-                                    modifier = Modifier.fillMaxWidth().height(4.dp),
-                                    color = BiColors.Emerald,
-                                    trackColor = BiColors.Border,
-                                )
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Long-press options modal
+        val target = menuItem
+        if (target != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xAA020617)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(380.dp)
+                        .background(BiColors.Surface, RoundedCornerShape(20.dp))
+                        .padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = target.title,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text("Ne yapmak istersiniz?", color = BiColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(2.dp))
+                    TvButton(
+                        text = "Devam Et",
+                        active = true,
+                        accent = BiColors.Emerald,
+                        leading = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White) },
+                        modifier = Modifier.fillMaxWidth().focusRequester(firstBtnFocus),
+                        onClick = {
+                            menuItem = null
+                            onResume(target)
+                        },
+                    )
+                    TvButton(
+                        text = "Listeden Sil",
+                        active = true,
+                        accent = BiColors.Rose,
+                        leading = { Icon(Icons.Default.Delete, contentDescription = null, tint = BiColors.Rose) },
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            menuItem = null
+                            onDeleteItem(target)
+                        },
+                    )
+                    TvButton(
+                        text = "Tüm Geçmişi Temizle",
+                        accent = BiColors.Amber,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            menuItem = null
+                            onClearAll()
+                        },
+                    )
+                    TvButton(
+                        text = "İptal",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { menuItem = null },
+                    )
                 }
             }
         }

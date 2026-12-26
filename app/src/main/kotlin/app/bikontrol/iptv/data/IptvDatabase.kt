@@ -743,6 +743,18 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "bi_iptv.db", n
         return out
     }
 
+    fun deleteHistoryItem(mediaType: String, itemKey: String) {
+        writableDatabase.delete(
+            "iptv_history",
+            "media_type = ? AND item_key = ?",
+            arrayOf(mediaType, itemKey),
+        )
+    }
+
+    fun clearHistory() {
+        writableDatabase.delete("iptv_history", null, null)
+    }
+
     // ==================== PREFS ====================
 
     fun getPrefs(): AppPrefs {
