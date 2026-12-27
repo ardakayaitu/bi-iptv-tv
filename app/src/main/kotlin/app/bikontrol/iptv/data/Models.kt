@@ -145,6 +145,9 @@ data class AppPrefs(
     val preferredSubLangs: String = "tr,tur",
     val subdlApiKey: String = "",
     val subScale: Float = 1.0f,
+    val subBgOpacity: Float = 0.55f,
+    val subTextColor: String = "white", // "white" | "yellow" | "gray" | "cyan"
+    val subBottomPadding: Float = 0.08f,
 )
 
 data class PlaybackRequest(

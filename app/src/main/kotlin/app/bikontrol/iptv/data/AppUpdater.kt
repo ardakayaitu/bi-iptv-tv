@@ -1,7 +1,10 @@
 package app.bikontrol.iptv.data
 
+import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -12,6 +15,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 
 data class UpdateCheckResult(
     val currentVersion: String,
@@ -26,6 +30,13 @@ object AppUpdater {
 
     const val GITHUB_LATEST_RELEASE_URL =
         "https://api.github.com/repos/ardakayaitu/bi-iptv-tv/releases/latest"
+
+    private val downloadClient by lazy {
+        XtreamClient.httpClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .build()
+    }
 
     fun getCurrentVersion(context: Context): String {
         return runCatching {
@@ -100,18 +111,33 @@ object AppUpdater {
     suspend fun downloadApk(
         context: Context,
         downloadUrl: String,
+        version: String = "latest",
+        expectedSizeBytes: Long = 0L,
         onProgress: (downloaded: Long, total: Long, percent: Int) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val target = File(dir, "bi-iptv-update.apk")
-        if (target.exists()) target.delete()
+        val safeVer = version.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "latest" }
+        val target = File(dir, "bi-iptv-$safeVer.apk")
+        val part = File(dir, "bi-iptv-$safeVer.apk.part")
+
+        // Instant cache hit if the exact version APK is already downloaded completely
+        if (target.exists() && target.length() >= 1_000_000L && (expectedSizeBytes <= 0L || target.length() == expectedSizeBytes)) {
+            val len = target.length()
+            onProgress(len, len, 100)
+            return@withContext target
+        }
+
+        // Remove stale files from previous attempts/versions
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile) runCatching { f.delete() }
+        }
 
         val req = Request.Builder()
             .url(downloadUrl)
             .header("User-Agent", "BiIPTV-TV")
             .build()
 
-        XtreamClient.httpClient.newCall(req).execute().use { resp ->
+        downloadClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 throw IllegalStateException("APK indirilemedi (${resp.code})")
             }
@@ -121,7 +147,7 @@ object AppUpdater {
             var lastEmit = 0L
 
             body.byteStream().use { input ->
-                FileOutputStream(target).use { output ->
+                FileOutputStream(part).use { output ->
                     val buffer = ByteArray(16 * 1024)
                     while (true) {
                         val read = input.read(buffer)
@@ -136,8 +162,19 @@ object AppUpdater {
                         }
                     }
                     output.flush()
+                    runCatching { output.fd.sync() }
                 }
             }
+
+            if (downloaded < 1_000_000L || (total > 0L && downloaded != total)) {
+                runCatching { part.delete() }
+                throw IllegalStateException("İndirme tamamlanamadı, tekrar deneyin.")
+            }
+        }
+
+        if (!part.renameTo(target)) {
+            part.copyTo(target, overwrite = true)
+            runCatching { part.delete() }
         }
         target
     }
@@ -153,10 +190,15 @@ object AppUpdater {
                 val permIntent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:${context.packageName}"),
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ).apply {
+                    if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
                 context.startActivity(permIntent)
                 return false
             }
+        }
+        if (!apkFile.exists() || apkFile.length() < 1_000_000L) {
+            throw IllegalStateException("İndirilen APK dosyası geçersiz veya eksik.")
         }
         val uri = FileProvider.getUriForFile(
             context,
@@ -165,7 +207,20 @@ object AppUpdater {
         )
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            clipData = ClipData.newRawUri("BiIPTV Update", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+        }
+        val resInfos = context.packageManager.queryIntentActivities(installIntent, PackageManager.MATCH_DEFAULT_ONLY)
+        for (ri in resInfos) {
+            runCatching {
+                context.grantUriPermission(
+                    ri.activityInfo.packageName,
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
         }
         context.startActivity(installIntent)
         return true

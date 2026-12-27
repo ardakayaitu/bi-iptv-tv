@@ -263,12 +263,22 @@ fun BiIptvApp(
         downloadProgressText = "İndirme başlatılıyor..."
         scope.launch {
             runCatching {
-                val apkFile = AppUpdater.downloadApk(context, dlUrl) { downloaded, total, pct ->
-                    downloadPercent = pct
-                    val dlMb = "%.1f".format(downloaded / (1024.0 * 1024.0))
-                    val totMb = if (total > 0) " / %.1f MB".format(total / (1024.0 * 1024.0)) else " MB"
-                    downloadProgressText = "İndiriliyor... $dlMb$totMb"
+                val apkFile = AppUpdater.downloadApk(
+                    context = context,
+                    downloadUrl = dlUrl,
+                    version = info.latestVersion ?: "latest",
+                    expectedSizeBytes = info.assetSizeBytes,
+                ) { downloaded, total, pct ->
+                    scope.launch(Dispatchers.Main) {
+                        downloadPercent = pct
+                        val dlMb = "%.1f".format(downloaded / (1024.0 * 1024.0))
+                        val totMb = if (total > 0) " / %.1f MB".format(total / (1024.0 * 1024.0)) else " MB"
+                        downloadProgressText = "İndiriliyor... $dlMb$totMb"
+                    }
                 }
+                downloadPercent = 100
+                downloadProgressText = "Kurulum ekranı açılıyor..."
+                delay(150L)
                 val launched = AppUpdater.launchInstaller(context, apkFile)
                 if (!launched) {
                     showToast("Bilinmeyen uygulama kurulum iznini açıp tekrar 'İndir ve Kur'a basın.")
@@ -425,6 +435,7 @@ fun BiIptvApp(
             onPlayNextEpisode = if (nextEp != null && sRef != null) {
                 { playEpisode(sRef, nextEp, playback.allEpisodes) }
             } else null,
+            onPrefsChange = { prefs = it },
             onToast = ::showToast,
         )
         return

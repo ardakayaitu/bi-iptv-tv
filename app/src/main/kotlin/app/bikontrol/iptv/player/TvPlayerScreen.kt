@@ -135,6 +135,7 @@ fun TvPlayerScreen(
     prefs: AppPrefs,
     onExit: () -> Unit,
     onPlayNextEpisode: (() -> Unit)? = null,
+    onPrefsChange: (AppPrefs) -> Unit = {},
     onToast: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -172,6 +173,9 @@ fun TvPlayerScreen(
     var activeSubLabel by remember { mutableStateOf<String?>(null) }
     var subDelaySecs by remember { mutableDoubleStateOf(0.0) }
     var subScale by remember { mutableFloatStateOf(prefs.subScale) }
+    var subBgOpacity by remember { mutableFloatStateOf(prefs.subBgOpacity) }
+    var subTextColor by remember { mutableStateOf(prefs.subTextColor) }
+    var subBottomPadding by remember { mutableFloatStateOf(prefs.subBottomPadding) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
     // Online subtitle search state
@@ -236,13 +240,45 @@ fun TvPlayerScreen(
         exoPlayer.playWhenReady = true
     }
 
-    fun updateCaptionStyle(pv: PlayerView?, scale: Float) {
+    fun persistSubPrefs(
+        scale: Float = subScale,
+        bgOpacity: Float = subBgOpacity,
+        textColor: String = subTextColor,
+        bottomPadding: Float = subBottomPadding,
+    ) {
+        val updated = prefs.copy(
+            subScale = scale,
+            subBgOpacity = bgOpacity,
+            subTextColor = textColor,
+            subBottomPadding = bottomPadding,
+        )
+        db.savePrefs(updated)
+        onPrefsChange(updated)
+    }
+
+    fun resolveSubColorInt(key: String): Int = when (key) {
+        "yellow" -> android.graphics.Color.rgb(250, 204, 21)
+        "gray" -> android.graphics.Color.rgb(203, 213, 225)
+        "cyan" -> android.graphics.Color.rgb(103, 232, 249)
+        else -> android.graphics.Color.WHITE
+    }
+
+    fun updateCaptionStyle(
+        pv: PlayerView?,
+        scale: Float,
+        bgOpacity: Float,
+        textColorKey: String,
+        bottomPadding: Float,
+    ) {
         pv?.subtitleView?.apply {
             setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, 20f * scale)
+            setBottomPaddingFraction(bottomPadding)
+            val bgAlpha = (bgOpacity.coerceIn(0f, 1f) * 255f).roundToInt()
+            val bgColor = if (bgAlpha <= 0) android.graphics.Color.TRANSPARENT else android.graphics.Color.argb(bgAlpha, 0, 0, 0)
             setStyle(
                 CaptionStyleCompat(
-                    android.graphics.Color.WHITE,
-                    android.graphics.Color.argb(145, 0, 0, 0),
+                    resolveSubColorInt(textColorKey),
+                    bgColor,
                     android.graphics.Color.TRANSPARENT,
                     CaptionStyleCompat.EDGE_TYPE_OUTLINE,
                     android.graphics.Color.BLACK,
@@ -252,8 +288,8 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(subScale, playerViewRef) {
-        updateCaptionStyle(playerViewRef, subScale)
+    LaunchedEffect(subScale, subBgOpacity, subTextColor, subBottomPadding, playerViewRef) {
+        updateCaptionStyle(playerViewRef, subScale, subBgOpacity, subTextColor, subBottomPadding)
     }
 
     DisposableEffect(exoPlayer) {
@@ -541,7 +577,7 @@ fun TvPlayerScreen(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
-                    updateCaptionStyle(this, subScale)
+                    updateCaptionStyle(this, subScale, subBgOpacity, subTextColor, subBottomPadding)
                     playerViewRef = this
                 }
             },
@@ -806,48 +842,151 @@ fun TvPlayerScreen(
                     }
 
                     PlayerDrawer.SUB_STYLE -> {
-                        DrawerPanel(title = "Altyazı Senkron & Boyut") {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text("Gecikme:", color = BiColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.width(76.dp))
-                                listOf(-0.5, -0.1, 0.0, 0.1, 0.5).forEach { delta ->
-                                    TvButton(
-                                        text = when {
-                                            delta == 0.0 -> "0.0s (${"%.1f".format(subDelaySecs)})"
-                                            delta > 0 -> "+${delta}s"
-                                            else -> "${delta}s"
-                                        },
-                                        onClick = {
-                                            val raw = activeSubRawText
-                                            if (raw == null) {
-                                                onToast("Önce Online Altyazı yükleyin.")
-                                                return@TvButton
-                                            }
-                                            val next = if (delta == 0.0) 0.0 else (subDelaySecs + delta).coerceIn(-30.0, 30.0)
-                                            subDelaySecs = next
-                                            applyExternalSubtitle(raw, activeSubLabel ?: "TR", next)
-                                        },
+                        DrawerPanel(title = "Altyazı Görünüm & Senkron") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                // Live preview
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color(0x66020617), RoundedCornerShape(10.dp))
+                                        .padding(vertical = 8.dp, horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Örnek altyazı metni — Dunkirk (2017)",
+                                        color = Color(resolveSubColorInt(subTextColor)),
+                                        fontSize = (14f * subScale).coerceIn(11f, 26f).sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .background(
+                                                Color.Black.copy(alpha = subBgOpacity.coerceIn(0f, 1f)),
+                                                RoundedCornerShape(4.dp),
+                                            )
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
                                     )
                                 }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text("Boyut:", color = BiColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.width(76.dp))
-                                listOf(0.8f, 1.0f, 1.2f, 1.4f, 1.6f).forEach { sc ->
-                                    TvButton(
-                                        text = "%${(sc * 100).toInt()}",
-                                        active = kotlin.math.abs(subScale - sc) < 0.05f,
-                                        accent = BiColors.Emerald,
-                                        onClick = {
-                                            subScale = sc
-                                            db.savePrefs(prefs.copy(subScale = sc))
-                                        },
-                                    )
+
+                                // Size
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text("Boyut:", color = BiColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.width(74.dp))
+                                    listOf(0.7f, 0.85f, 1.0f, 1.2f, 1.4f, 1.65f, 1.9f).forEach { sc ->
+                                        TvButton(
+                                            text = "%${(sc * 100).roundToInt()}",
+                                            active = kotlin.math.abs(subScale - sc) < 0.05f,
+                                            accent = BiColors.Emerald,
+                                            horizontalPadding = 10.dp,
+                                            verticalPadding = 6.dp,
+                                            onClick = {
+                                                subScale = sc
+                                                persistSubPrefs(scale = sc)
+                                            },
+                                        )
+                                    }
+                                }
+
+                                // Background opacity
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text("Arka Plan:", color = BiColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.width(74.dp))
+                                    listOf(0f to "Kapalı", 0.25f to "%25", 0.50f to "%50", 0.75f to "%75", 1.0f to "%100").forEach { (op, lbl) ->
+                                        TvButton(
+                                            text = lbl,
+                                            active = kotlin.math.abs(subBgOpacity - op) < 0.05f,
+                                            accent = BiColors.Emerald,
+                                            horizontalPadding = 10.dp,
+                                            verticalPadding = 6.dp,
+                                            onClick = {
+                                                subBgOpacity = op
+                                                persistSubPrefs(bgOpacity = op)
+                                            },
+                                        )
+                                    }
+                                }
+
+                                // Text color
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text("Renk:", color = BiColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.width(74.dp))
+                                    listOf(
+                                        "white" to "Beyaz",
+                                        "yellow" to "Sarı",
+                                        "gray" to "Gri",
+                                        "cyan" to "Camgöbeği",
+                                    ).forEach { (key, lbl) ->
+                                        TvButton(
+                                            text = lbl,
+                                            active = subTextColor == key,
+                                            accent = BiColors.Cyan,
+                                            horizontalPadding = 10.dp,
+                                            verticalPadding = 6.dp,
+                                            onClick = {
+                                                subTextColor = key
+                                                persistSubPrefs(textColor = key)
+                                            },
+                                        )
+                                    }
+                                }
+
+                                // Bottom position
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text("Konum:", color = BiColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.width(74.dp))
+                                    listOf(
+                                        0.04f to "Alt",
+                                        0.08f to "Normal",
+                                        0.14f to "Orta-Alt",
+                                        0.20f to "Yukarı",
+                                    ).forEach { (pad, lbl) ->
+                                        TvButton(
+                                            text = lbl,
+                                            active = kotlin.math.abs(subBottomPadding - pad) < 0.02f,
+                                            accent = BiColors.Cyan,
+                                            horizontalPadding = 10.dp,
+                                            verticalPadding = 6.dp,
+                                            onClick = {
+                                                subBottomPadding = pad
+                                                persistSubPrefs(bottomPadding = pad)
+                                            },
+                                        )
+                                    }
+                                }
+
+                                // Delay / sync
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text("Gecikme:", color = BiColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.width(74.dp))
+                                    listOf(-0.5, -0.1, 0.0, 0.1, 0.5).forEach { delta ->
+                                        TvButton(
+                                            text = when {
+                                                delta == 0.0 -> "0.0s (${"%.1f".format(subDelaySecs)})"
+                                                delta > 0 -> "+${delta}s"
+                                                else -> "${delta}s"
+                                            },
+                                            horizontalPadding = 10.dp,
+                                            verticalPadding = 6.dp,
+                                            onClick = {
+                                                val raw = activeSubRawText
+                                                if (raw == null) {
+                                                    onToast("Önce Online Altyazı yükleyin.")
+                                                    return@TvButton
+                                                }
+                                                val next = if (delta == 0.0) 0.0 else (subDelaySecs + delta).coerceIn(-30.0, 30.0)
+                                                subDelaySecs = next
+                                                applyExternalSubtitle(raw, activeSubLabel ?: "TR", next)
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1097,7 +1236,7 @@ fun TvPlayerScreen(
                             onClick = { drawer = if (drawer == PlayerDrawer.ONLINE_SUB) PlayerDrawer.NONE else PlayerDrawer.ONLINE_SUB },
                         )
                         TvButton(
-                            text = "Senkron",
+                            text = "Altyazı Ayarı",
                             active = drawer == PlayerDrawer.SUB_STYLE,
                             onClick = { drawer = if (drawer == PlayerDrawer.SUB_STYLE) PlayerDrawer.NONE else PlayerDrawer.SUB_STYLE },
                         )

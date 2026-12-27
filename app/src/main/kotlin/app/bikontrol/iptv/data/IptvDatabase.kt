@@ -841,7 +841,10 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "bi_iptv.db", n
             preferredAudioLangs = map["audio_langs"] ?: "en,eng,tr,tur",
             preferredSubLangs = map["sub_langs"] ?: "tr,tur",
             subdlApiKey = map["subdl_api_key"] ?: "",
-            subScale = map["sub_scale"]?.toFloatOrNull()?.coerceIn(0.7f, 1.8f) ?: 1.0f,
+            subScale = map["sub_scale"]?.toFloatOrNull()?.coerceIn(0.6f, 2.2f) ?: 1.0f,
+            subBgOpacity = map["sub_bg_opacity"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 0.55f,
+            subTextColor = map["sub_text_color"]?.takeIf { it in setOf("white", "yellow", "gray", "cyan") } ?: "white",
+            subBottomPadding = map["sub_bottom_padding"]?.toFloatOrNull()?.coerceIn(0.02f, 0.28f) ?: 0.08f,
         )
     }
 
@@ -854,6 +857,9 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "bi_iptv.db", n
                 "sub_langs" to prefs.preferredSubLangs.trim(),
                 "subdl_api_key" to prefs.subdlApiKey.trim(),
                 "sub_scale" to prefs.subScale.toString(),
+                "sub_bg_opacity" to prefs.subBgOpacity.toString(),
+                "sub_text_color" to prefs.subTextColor,
+                "sub_bottom_padding" to prefs.subBottomPadding.toString(),
             ).forEach { (k, v) ->
                 val cv = ContentValues().apply { put("key", k); put("value", v) }
                 db.insertWithOnConflict("app_prefs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
